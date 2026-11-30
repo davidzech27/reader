@@ -40,6 +40,23 @@ function refererFor(target: URL, ref: string | null): string {
   return `${target.origin}/`;
 }
 
+const HOST_SPACING_MS = 250;
+const nextSlot = new Map<string, number>();
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const t = setTimeout(resolve, ms);
+    signal.addEventListener('abort', () => { clearTimeout(t); reject(signal.reason); }, { once: true });
+  });
+}
+/** Start at most one upstream request per host every HOST_SPACING_MS. */
+async function hostSlot(host: string, signal: AbortSignal): Promise<void> {
+  const now = Date.now(), at = Math.max(now, nextSlot.get(host) ?? 0);
+  nextSlot.set(host, at + HOST_SPACING_MS);
+  if (nextSlot.size > 2000) nextSlot.clear();
+  if (at > now) await sleep(at - now, signal);
+}
+
 export async function proxyAsset(rawUrl: string, ref: string | null, req: Request): Promise<Response> {
   const target = parseTarget(rawUrl);
   const pick = (name: string) => req.headers.get(name) ?? undefined;
@@ -55,7 +72,10 @@ export async function proxyAsset(rawUrl: string, ref: string | null, req: Reques
   let res: Response;
   let url: URL;
   try {
-    ({ res, url } = await safeFetch(target, {
+    // CDNs (Wikimedia in particular) answer bursts with 429; space requests per host and retry politely.
+    for (let attempt = 0; ; attempt++) {
+      await hostSlot(target.host, ctl.signal);
+      ({ res, url } = await safeFetch(target, {
       method: req.method === 'HEAD' ? 'HEAD' : 'GET',
       headers: {
         'user-agent': BROWSER_UA,
@@ -70,6 +90,11 @@ export async function proxyAsset(rawUrl: string, ref: string | null, req: Reques
       },
       signal: ctl.signal,
     }));
+      if ((res.status !== 429 && res.status !== 503) || attempt >= 3) break;
+      const after = Number(res.headers.get('retry-after'));
+      await res.body?.cancel().catch(() => {});
+      await sleep(Math.min(3000, after > 0 ? after * 1000 : 500 * 2 ** attempt) + Math.random() * 250, ctl.signal);
+    }
   } catch (e) {
     req.signal.removeEventListener('abort', onAbort);
     throw e;
