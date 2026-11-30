@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "server": "tsx watch server/index.ts",
+    "server": "NODE_USE_ENV_PROXY=1 tsx watch server/index.ts",
     "web": "vite web --host",
     "typecheck": "tsc --noEmit"
   },

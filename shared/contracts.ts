@@ -14,7 +14,7 @@
 
 export type Mark = 'em' | 'strong' | 'code' | 'sup' | 'sub';
 
-/** A run of text with uniform formatting. Whitespace is preserved as extracted. */
+/** A run of text with uniform formatting. Whitespace is preserved as extracted; a "\n" in text is a line break (<br>). */
 export interface Inline {
   text: string;
   marks?: Mark[];
@@ -136,10 +136,11 @@ export interface ReaderDocument {
 /* ───────────────────────── 3. HTTP API ───────────────────────── */
 
 /** GET /api/extract?url=<encoded absolute url>  ->  200 ReaderDocument | 4xx/5xx ApiError */
-/** GET /api/asset?url=<encoded absolute url>    ->  proxied bytes (images, fonts, media) with permissive CORS + caching */
+/** GET /api/asset?url=<encoded absolute url>    ->  proxied bytes (images, fonts, media) with permissive CORS + caching.
+ *  Optional &ref=<page origin> sets the upstream Referer (extraction adds it to the URLs it emits). */
 export interface ApiError {
   error: {
-    code: 'bad_url' | 'blocked_host' | 'fetch_failed' | 'timeout' | 'not_article' | 'upstream_error' | 'internal';
+    code: 'bad_url' | 'blocked_host' | 'fetch_failed' | 'timeout' | 'not_article' | 'upstream_error' | 'rate_limited' | 'internal';
     message: string;
   };
 }

@@ -1,0 +1,10 @@
+/* dark theme with webfonts */
+@font-face { font-family: "Fixture Serif"; font-style: normal; font-weight: 400;
+  src: url("fonts/serif.eot"); src: local("Fixture Serif"), url("fonts/serif.ttf") format("truetype"), url("fonts/serif.woff") format("woff"), url("fonts/serif.woff2") format("woff2"); unicode-range: U+0000-00FF; }
+@font-face { font-family: 'Fixture Display'; font-weight: 700 900; src: url(fonts/display.woff2?v=3) format('woff2-variations'); }
+html { background: #101418; }
+.page { background-color: transparent; }
+.post { color: rgb(230, 225, 215); font: 400 20px/32px "Fixture Serif", Georgia, serif; letter-spacing: 0.2px; }
+.post h1, .post h2 { font-family: "Fixture Display", "Helvetica Neue", sans-serif; font-weight: 800; line-height: 1.1; letter-spacing: -0.02em; color: #fff; }
+.post a { color: #7fd1ff; }
+.btn { background: #ff6b35; color: #fff; padding: 4px 8px; }

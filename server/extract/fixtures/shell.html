@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Rendered by script</title>
+<style>body{margin:0;background:#fffdf5;color:#2b2b2b;font-family:Verdana,sans-serif} a{color:#0a7d33}</style></head>
+<body><div id="root"><p>Loading…</p></div>
+<script>
+  const ps = ["The lighthouse keeper had kept a careful journal for forty years, and every entry began with the weather, because on the rock the weather decided everything else that could happen in a day. When the wind came from the north the supply boat stayed in the harbour, and the keeper counted tins.","Visitors always asked whether the work was lonely, and the honest answer was that loneliness needs spare attention, which the lamp never left him. There were lenses to polish, the clockwork to wind every four hours, and the long stair to climb with oil in both hands before dusk.","What surprised him, reading the journal back in retirement, was how little of it concerned the sea itself. The pages were full of small repairs, of birds that struck the glass in fog, and of the letters he rehearsed in his head for weeks before the boat could carry them ashore."];
+  try { new WebSocket('ws://' + location.host + '/ws-probe'); } catch (e) {}
+  new Image().src = '/img-probe.png';
+  setTimeout(() => {
+    document.getElementById('root').innerHTML = '<article><h1>Rendered by script</h1>' +
+      ps.map((p) => '<p>' + p + ' <a href="/more">More</a></p>').join('') + '<h2>After the storm</h2><p>' + ps[0] + '</p></article>';
+  }, 150);
+</script></body></html>
