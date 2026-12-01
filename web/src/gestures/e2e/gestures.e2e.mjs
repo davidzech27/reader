@@ -1,10 +1,10 @@
 // End-to-end check of the gesture layer against the demo page, with real touch sequences via CDP.
-// Run:  npx vite web --port 5184   then   node web/src/gestures/e2e/gestures.e2e.mjs
+// Run:  bun run dev   then   node web/src/gestures/e2e/gestures.e2e.mjs
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
-const BASE = process.env.DEMO_URL ?? 'http://localhost:5184/gesture-demo.html';
+const BASE = process.env.DEMO_URL ?? 'http://localhost:8787/gesture-demo.html';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 

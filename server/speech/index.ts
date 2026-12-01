@@ -120,6 +120,11 @@ async function cartesia(req: SpeechRequest): Promise<SpeechResult> {
 
 export async function synthesize(req: SpeechRequest): Promise<SpeechResult> {
   if (req.voice.provider === 'mock') return mock(req);
+  // Providers reject text with nothing to pronounce (a stray "[" or "—" paragraph): give it a short silence instead.
+  if (!/[\p{L}\p{N}]/u.test(req.text)) {
+    const timings = tokens(req.text).map((w) => ({ start: w.start, end: w.end, startMs: 0, endMs: 250 }));
+    return { mime: 'audio/wav', audioBase64: wav(Buffer.alloc(4000), 8000).toString('base64'), durationMs: 250, timings };
+  }
   const hash = createHash('sha256').update(JSON.stringify([req.voice, req.lang || '', req.text])).digest('hex');
   const file = path.join(CACHE_DIR, hash + '.json');
   if (existsSync(file)) return JSON.parse(await readFile(file, 'utf8'));

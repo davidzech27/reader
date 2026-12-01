@@ -35,6 +35,8 @@ function clientIp(c: Context): string {
     const fwd = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
     if (fwd) return fwd;
   }
+  const direct = (c.env as { ip?: string } | undefined)?.ip; // set by app.ts under Bun.serve
+  if (direct) return direct;
   try {
     return getConnInfo(c).remote.address ?? 'unknown';
   } catch {

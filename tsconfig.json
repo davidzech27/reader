@@ -1,9 +1,28 @@
 {
   "compilerOptions": {
-    "target": "ES2022", "module": "ESNext", "moduleResolution": "Bundler",
-    "strict": true, "skipLibCheck": true, "noEmit": true,
-    "lib": ["ES2022", "DOM", "DOM.Iterable"], "types": ["node"],
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "types": [
+      "node",
+      "bun"
+    ],
     "allowImportingTsExtensions": true
   },
-  "include": ["shared", "server", "web", "elo"]
+  "include": [
+    "shared",
+    "server",
+    "web",
+    "elo",
+    "app.ts",
+    "html.d.ts"
+  ]
 }

@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "server": "bun --watch server/index.ts",
-    "web": "bunx --bun vite web --host",
+    "dev": "bun --watch app.ts",
+    "start": "NODE_ENV=production bun app.ts",
     "test": "bun test web/src/gestures/__tests__ && bun server/extract/test.ts",
     "typecheck": "tsc --noEmit"
   },
@@ -16,7 +16,9 @@
     "linkedom": "^0.18.15",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vite": "^8.4.0",
-    "playwright": "^1.63.0"
+    "playwright": "1.63.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5"
   }
 }
