@@ -329,7 +329,14 @@ export async function measureTheme(
   const raw: RawTheme = await session.page.evaluate(`(${MEASURE_SRC})(${JSON.stringify(probes)})`);
 
   // No explicit background anywhere up the tree = the browser's default white canvas.
-  const background = raw.background ? hex(raw.background) : '#ffffff';
+  let background = raw.background ? hex(raw.background) : '#ffffff';
+  // Some sites paint their page colour where we cannot see it (a canvas, a gradient, a fixed layer). If the
+  // text would be unreadable on what we found, trust the text colour and pick the opposite ground.
+  const textRgb = raw.text ? parseHexOrRgb(hex(raw.text)) : null, bgRgb = parseHexOrRgb(background);
+  if (textRgb && bgRgb) {
+    const [a, b] = [luminance(textRgb), luminance(bgRgb)];
+    if ((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) < 2) background = a > 0.5 ? '#121212' : '#ffffff';
+  }
   const body = fontSpec(raw.body) ?? DEFAULT_THEME.bodyFont;
   const heading = fontSpec(raw.heading);
   const theme: Theme = {
@@ -347,7 +354,7 @@ export async function measureTheme(
   // Only ship the faces the measured stacks actually reference.
   const wanted = new Set([...familiesOf(body.family), ...(heading ? familiesOf(heading.family) : [])]);
   const seen = new Set<string>();
-  const sources = [...session.sheets, ...raw.inlineCss.map((text) => ({ url: pageUrl, text }))];
+  const sources = [...(await session.loadSheets()), ...raw.inlineCss.map((text) => ({ url: pageUrl, text }))];
   for (const sheet of sources) {
     if (!/@font-face/i.test(sheet.text)) continue;
     for (const face of parseFontFaces(sheet.text, sheet.url, asset)) {

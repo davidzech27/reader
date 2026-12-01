@@ -57,10 +57,10 @@ function mock(req: SpeechRequest): SpeechResult {
 }
 
 /* ── ElevenLabs: character-level alignment ── */
-async function elevenlabs(req: SpeechRequest): Promise<SpeechResult> {
+async function elevenlabs(req: SpeechRequest, signal?: AbortSignal): Promise<SpeechResult> {
   const model = req.voice.model || 'eleven_v3';
   const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(req.voice.voiceId)}/with-timestamps?output_format=mp3_44100_128`, {
-    method: 'POST', headers: { 'content-type': 'application/json', 'xi-api-key': key('ELEVENLABS_API_KEY') },
+    method: 'POST', signal, headers: { 'content-type': 'application/json', 'xi-api-key': key('ELEVENLABS_API_KEY') },
     body: JSON.stringify({ text: req.text, model_id: model }),
   });
   if (!r.ok) throw new Error(`ElevenLabs ${r.status}: ${(await r.text()).slice(0, 300)}`);
@@ -79,10 +79,10 @@ async function elevenlabs(req: SpeechRequest): Promise<SpeechResult> {
 }
 
 /* ── Cartesia: SSE stream of raw PCM chunks + word timestamps ── */
-async function cartesia(req: SpeechRequest): Promise<SpeechResult> {
+async function cartesia(req: SpeechRequest, signal?: AbortSignal): Promise<SpeechResult> {
   const sampleRate = 24000;
   const r = await fetch('https://api.cartesia.ai/tts/sse', {
-    method: 'POST',
+    method: 'POST', signal,
     headers: { 'content-type': 'application/json', 'Cartesia-Version': '2025-04-16', 'X-API-Key': key('CARTESIA_API_KEY') },
     body: JSON.stringify({
       model_id: req.voice.model || 'sonic-3', transcript: req.text, voice: { mode: 'id', id: req.voice.voiceId },
@@ -123,7 +123,42 @@ function silence(req: SpeechRequest): SpeechResult {
   return { mime: 'audio/wav', audioBase64: wav(Buffer.alloc(4000), 8000).toString('base64'), durationMs: 250, timings };
 }
 
-export async function synthesize(req: SpeechRequest): Promise<SpeechResult> {
+/**
+ * Providers cap simultaneous requests per account (Cartesia's entry plan allows 2), while the player asks for
+ * several sentences at once. Requests queue here per provider; a request the listener has skipped past is dropped
+ * from the queue, and a 429 is retried after a short wait instead of stopping playback.
+ */
+const LIMIT = Math.max(1, Number(process.env.SPEECH_CONCURRENCY) || 2);
+const active = new Map<string, number>();
+const queues = new Map<string, (() => void)[]>();
+async function slot<T>(provider: string, signal: AbortSignal | undefined, job: () => Promise<T>): Promise<T> {
+  if ((active.get(provider) ?? 0) >= LIMIT) {
+    await new Promise<void>((resolve, reject) => {
+      const q = queues.get(provider) ?? queues.set(provider, []).get(provider)!;
+      const go = () => { signal?.removeEventListener('abort', cancel); resolve(); };
+      const cancel = () => { const i = q.indexOf(go); if (i >= 0) q.splice(i, 1); reject(signal!.reason); };
+      q.push(go);
+      signal?.addEventListener('abort', cancel, { once: true });
+    });
+  } else active.set(provider, (active.get(provider) ?? 0) + 1);
+  try { return await job(); }
+  finally {
+    const next = queues.get(provider)?.shift();
+    if (next) next(); // hand the slot straight to the next in line
+    else active.set(provider, (active.get(provider) ?? 1) - 1);
+  }
+}
+async function withRetry(signal: AbortSignal | undefined, job: () => Promise<SpeechResult>): Promise<SpeechResult> {
+  for (let attempt = 0; ; attempt++) {
+    try { return await job(); }
+    catch (e) {
+      if (signal?.aborted || attempt >= 4 || !/\b429\b|too many/i.test((e as Error).message)) throw e;
+      await new Promise((r) => setTimeout(r, 400 * 2 ** attempt + Math.random() * 200));
+    }
+  }
+}
+
+export async function synthesize(req: SpeechRequest, signal?: AbortSignal): Promise<SpeechResult> {
   if (req.voice.provider === 'mock') return mock(req);
   // Providers reject text with nothing to pronounce (a stray "[" or "—" paragraph): give it a short silence instead.
   if (!/[\p{L}\p{N}]/u.test(req.text)) return silence(req);
@@ -131,10 +166,10 @@ export async function synthesize(req: SpeechRequest): Promise<SpeechResult> {
   const file = path.join(CACHE_DIR, hash + '.json');
   if (existsSync(file)) return JSON.parse(await readFile(file, 'utf8'));
   let res: SpeechResult;
-  try { res = req.voice.provider === 'elevenlabs' ? await elevenlabs(req) : await cartesia(req); }
+  try { res = await slot(req.voice.provider, signal, () => withRetry(signal, () => (req.voice.provider === 'elevenlabs' ? elevenlabs(req, signal) : cartesia(req, signal)))); }
   catch (e) {
     // Text the provider refuses as input (e.g. a bare footnote marker "[1]") is skipped rather than stopping playback.
-    if (!/invalid|\b(400|422)\b/i.test((e as Error).message)) throw e;
+    if (signal?.aborted || !/invalid|\b(400|422)\b/i.test((e as Error).message)) throw e;
     console.warn(`[speech] skipped ${JSON.stringify(req.text.slice(0, 60))}: ${(e as Error).message}`);
     res = silence(req);
   }
@@ -158,6 +193,6 @@ speech.post('/api/speech', async (c) => {
   try { req = await c.req.json(); } catch { return c.json({ error: { code: 'internal', message: 'Body must be JSON.' } }, 400); }
   if (!req?.text?.trim() || !req.voice?.provider || !req.voice.voiceId) return c.json({ error: { code: 'internal', message: 'text and voice are required.' } }, 400);
   if (req.text.length > MAX_CHARS) return c.json({ error: { code: 'internal', message: `Text block too long (max ${MAX_CHARS} chars).` } }, 413);
-  try { return c.json(await synthesize(req)); }
+  try { return c.json(await synthesize(req, c.req.raw.signal)); }
   catch (e) { return c.json({ error: { code: 'upstream_error', message: (e as Error).message } }, 502); }
 });

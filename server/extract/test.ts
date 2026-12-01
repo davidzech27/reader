@@ -1,8 +1,9 @@
 /**
  * Extraction tests.
- *   npx tsx server/extract/test.ts          block conversion on the HTML fixtures (no network, no browser)
- *   npx tsx server/extract/test.ts --e2e    + the HTTP endpoints against a local fixture server:
- *                                           SSRF guard, browser fallback, theme, asset proxy, cache.
+ *   bun server/extract/test.ts          block conversion on the HTML fixtures (no network, no browser)
+ *   bun server/extract/test.ts --e2e    + the HTTP endpoints against a local fixture server: SSRF guard,
+ *                                       page loading through Ardia, theme, asset proxy, cache.
+ *                                       Needs Ardia running (or ARDIA_BIN pointing at a compatible command).
  */
 import { createReadStream, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -247,29 +248,27 @@ async function e2e(): Promise<void> {
     eq('asset: redirect to metadata address blocked', await errCode(await api('/api/asset', `${origin}/to-metadata`)), [403, 'blocked_host']);
     eq('ALLOW_LOCAL only opens loopback', await errCode(await api('/api/extract', 'http://10.0.0.5/')), [403, 'blocked_host']);
 
-    console.log('e2e: static article (fast path + theme pass)');
+    console.log('e2e: static article');
     {
       const r = await api('/api/extract', `${origin}/to-article`);
       const doc = (await r.json()) as ReaderDocument;
-      eq('200 / static / measured', [r.status, r.headers.get('x-reader-source'), r.headers.get('x-reader-theme'), r.headers.get('x-reader-cache')], [200, 'static', 'measured', 'miss']);
+      eq('200 / ardia / measured', [r.status, r.headers.get('x-reader-source'), r.headers.get('x-reader-theme'), r.headers.get('x-reader-cache')], [200, 'ardia', 'measured', 'miss']);
       eq('final URL after redirect', doc.url, `${origin}/article.html`);
       eq('blocks', doc.blocks.length, 20);
       eq('unstyled page measures browser defaults', [doc.theme.colorScheme, doc.theme.background, doc.theme.text], ['light', '#ffffff', '#000000']);
-      check('theme pass did not refetch the document or load images', seen.filter((s) => s === 'GET /article.html').length === 1 && !seen.some((s) => s.includes('/img/')), seen);
       const again = await api('/api/extract', `${origin}/to-article`);
       eq('second request served from cache', again.headers.get('x-reader-cache'), 'hit');
     }
 
-    console.log('e2e: JS-rendered shell (browser fallback)');
+    console.log('e2e: JS-rendered shell');
     {
       seen.length = 0;
       const r = await api('/api/extract', `${origin}/shell.html`);
       const doc = (await r.json()) as ReaderDocument;
-      eq('200 / rendered', [r.status, r.headers.get('x-reader-source'), r.headers.get('x-reader-theme')], [200, 'rendered', 'measured']);
+      eq('200 / ardia', [r.status, r.headers.get('x-reader-source'), r.headers.get('x-reader-theme')], [200, 'ardia', 'measured']);
       eq('rendered blocks', kinds(doc.blocks ?? []), 'paragraph paragraph paragraph heading paragraph');
       eq('title', doc.title, 'Rendered by script');
       eq('theme measured on rendered DOM', [doc.theme.background, doc.theme.text, doc.theme.link, doc.theme.bodyFont.family], ['#fffdf5', '#2b2b2b', '#0a7d33', 'Verdana, sans-serif']);
-      check('browser could not reach the network on its own (no WebSocket, no image request)', upgrades === 0 && !seen.some((s) => /probe/.test(s)), { upgrades, seen });
     }
 
     console.log('e2e: dark theme + webfonts');

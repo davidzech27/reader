@@ -1,169 +1,162 @@
 /**
- * Headless Chromium (Playwright, pre-installed globally) used for
- *   (a) measuring the source site's computed theme, and
- *   (b) rendering JS-only pages when the plain fetch is not article-like.
+ * Pages are loaded in the user's own Ardia browser through its `ardia browse` command line
+ * (https://ardia.dev/cli/). The article loads in a background tab with the user's real logins, so signed-in
+ * and paywalled pages work, and the tab is closed again when we are done.
  *
- * Security/networking design: Chromium never talks to the network itself. Every request is
- * intercepted and fulfilled by Node through safeFetch(), so the SSRF guard, the redirect
- * re-validation and the env proxy (NODE_USE_ENV_PROXY/HTTPS_PROXY) apply to browser traffic
- * exactly as they do to the fast path. As a backstop the browser is launched with a dead proxy
- * (and loopback bypass disabled) so anything that escapes interception (WebSocket, WebRTC…) fails.
+ * Requirements: Ardia running, with command-line control turned on (Settings > Plugins > Command Line; on Linux
+ * "Let the ardia command control Ardia"). The first call may show Ardia's approval prompt.
+ *
+ * Each command is a short-lived `ardia browse --session <name> --json <command>` process; Ardia keeps a small
+ * daemon per session that owns the tab. Answers are `{"success","data","error"}`.
  */
-import { createRequire } from 'node:module';
-import { BROWSER_UA, readCapped, safeFetch } from './net.ts';
-
-const require = createRequire(import.meta.url);
+import { spawn } from 'node:child_process';
+import { safeFetch } from './net.ts';
 
 export interface CapturedSheet { url: string; text: string }
 
+/** The slice of a browser page the extraction code uses. */
+export interface ReaderPage {
+  /** Evaluate a JavaScript expression (synchronous, JSON-serialisable result) in the page. */
+  evaluate(expression: string): Promise<any>;
+  /** Serialised DOM as it is now, after scripts ran. */
+  content(): Promise<string>;
+  /** Address after redirects. */
+  url(): Promise<string>;
+}
+
 export interface PageSession {
-  page: any;
-  /** Stylesheets the page loaded (final URL + text), for static @font-face parsing. */
-  sheets: CapturedSheet[];
+  page: ReaderPage;
+  /** Stylesheets the page links (final URL + text), for static @font-face parsing. Fetched on first call. */
+  loadSheets(): Promise<CapturedSheet[]>;
 }
 
 export interface PageOptions {
   url: string;
-  /** Already-fetched main document: served to the browser instead of fetching it twice. */
-  prefetched?: { bytes: Uint8Array; contentType: string };
-  /** false = theme-only pass (CSS, no scripts): fast and deterministic. true = full render. */
-  javaScript: boolean;
   timeoutMs?: number;
 }
 
-let browserPromise: Promise<any> | null = null;
+const BIN = process.env.ARDIA_BIN || 'ardia';
+const SESSIONS = ['reader-1', 'reader-2']; // at most two articles load at once
+const MAX_SHEETS = 24;
+const MAX_SHEET_BYTES = 3_000_000;
 
-async function getBrowser(): Promise<any> {
-  if (!browserPromise) {
-    browserPromise = (async () => {
-      const { chromium } = require('playwright'); // resolved via NODE_PATH (global install)
-      const browser = await chromium.launch({
-        proxy: { server: 'http://127.0.0.1:9', bypass: '<-loopback>' },
-      });
-      browser.on('disconnected', () => {
-        browserPromise = null;
-      });
-      return browser;
-    })();
-    browserPromise.catch(() => {
-      browserPromise = null;
+export class ArdiaError extends Error {
+  constructor(message: string, readonly reason: 'not_installed' | 'not_running' | 'failed') { super(message); }
+}
+
+interface Reply { success?: boolean; data?: any; error?: any }
+
+/** Run one `ardia` command and return its JSON answer's data. */
+function ardia(args: string[], opts: { stdin?: string; timeoutMs?: number } = {}): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(BIN, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '', err = '';
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new ArdiaError(`ardia ${args.slice(0, 4).join(' ')} timed out`, 'failed')); }, opts.timeoutMs ?? 30_000);
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (err += d));
+    child.on('error', (e: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      reject(e.code === 'ENOENT'
+        ? new ArdiaError(`The "${BIN}" command was not found. Install Ardia's command line (Settings > Plugins > Command Line).`, 'not_installed')
+        : new ArdiaError(e.message, 'failed'));
     });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      let reply: Reply | null = null;
+      // The answer is the last JSON object on stdout.
+      for (const line of out.trim().split('\n').reverse()) { try { reply = JSON.parse(line); break; } catch { /* not JSON */ } }
+      if (!reply) { try { reply = JSON.parse(out); } catch { /* not JSON */ } }
+      if (reply && reply.success !== false && code === 0) return resolve('data' in reply ? reply.data : reply);
+      const e = reply?.error;
+      const message = (typeof e === 'string' ? e : e?.message) || err.trim() || out.trim().slice(0, 300) || `ardia exited with code ${code}`;
+      reject(new ArdiaError(message, /isn't running|not running|Command Line isn't installed|control/i.test(message) ? 'not_running' : 'failed'));
+    });
+    child.stdin.end(opts.stdin ?? '');
+  });
+}
+
+const browse = (session: string, args: string[], opts?: { stdin?: string; timeoutMs?: number }) =>
+  ardia(['browse', '--session', session, '--json', ...args], opts);
+
+/** Evaluate an expression in the session's tab. The value crosses as a JSON string so its shape cannot be reinterpreted on the way. */
+async function evaluate(session: string, expression: string): Promise<any> {
+  const data = await browse(session, ['eval', '--stdin'], { stdin: `JSON.stringify((${expression}))`, timeoutMs: 60_000 });
+  let value = data && typeof data === 'object' && 'result' in data ? data.result : data;
+  if (typeof value === 'string') { try { value = JSON.parse(value); } catch { /* a plain string */ } }
+  return value;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Wait until the document has loaded and its text has stopped growing (client-rendered pages fill in late). */
+async function settle(session: string, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let lastLen = -1, stable = 0;
+  while (Date.now() < deadline) {
+    const s = await evaluate(session, '({ ready: document.readyState, len: document.body ? document.body.innerText.length : 0 })').catch(() => null);
+    if (s && s.ready === 'complete' && s.len > 0) {
+      stable = s.len === lastLen ? stable + 1 : 0;
+      lastLen = s.len;
+      if (stable >= 1) return;
+    }
+    await sleep(300);
   }
-  return browserPromise;
+}
+
+async function fetchSheets(urls: string[], referer: string): Promise<CapturedSheet[]> {
+  const out = await Promise.all(urls.slice(0, MAX_SHEETS).map(async (u): Promise<CapturedSheet | null> => {
+    try {
+      const { res, url } = await safeFetch(u, { headers: { accept: 'text/css,*/*;q=0.1', referer }, signal: AbortSignal.timeout(8000) });
+      if (!res.ok) { await res.body?.cancel().catch(() => {}); return null; }
+      const text = await res.text();
+      return text.length <= MAX_SHEET_BYTES ? { url: url.href, text } : null;
+    } catch { return null; }
+  }));
+  return out.filter((s): s is CapturedSheet => !!s);
+}
+
+/* ── two sessions, handed out one request at a time ── */
+const free = [...SESSIONS];
+const waiting: ((s: string) => void)[] = [];
+const acquire = () => new Promise<string>((resolve) => { const s = free.pop(); if (s) resolve(s); else waiting.push(resolve); });
+const release = (s: string) => { const next = waiting.shift(); if (next) next(s); else free.push(s); };
+
+/** Open `url` in a background Ardia tab, run `fn` against it, and close the tab. */
+export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Promise<T>): Promise<T> {
+  const session = await acquire();
+  try {
+    await browse(session, ['open', opts.url], { timeoutMs: 75_000 }); // includes Ardia's approval prompt on first use
+    await settle(session, opts.timeoutMs ?? 12_000);
+    let sheets: CapturedSheet[] | null = null;
+    const page: ReaderPage = {
+      evaluate: (expression) => evaluate(session, expression),
+      content: async () => '<!doctype html>' + (await evaluate(session, 'document.documentElement.outerHTML')),
+      url: () => evaluate(session, 'location.href'),
+    };
+    return await fn({
+      page,
+      async loadSheets() {
+        if (!sheets) {
+          const hrefs: string[] = await evaluate(session, 'Array.from(document.styleSheets).map((s) => s.href).filter(Boolean)').catch(() => []);
+          sheets = await fetchSheets([...new Set(hrefs)], opts.url);
+        }
+        return sheets;
+      },
+    });
+  } finally {
+    await browse(session, ['close'], { timeoutMs: 10_000 }).catch(() => {});
+    release(session);
+  }
+}
+
+/** Startup check: says clearly whether Ardia is reachable (and surfaces its approval prompt early). */
+export function warmBrowser(): void {
+  ardia(['windows', '--json'], { timeoutMs: 75_000 }).then(
+    () => console.log('  Ardia is reachable — pages will load in your browser.'),
+    (e: ArdiaError) => console.warn(`  Ardia is not reachable (${e.message}). Until it is, pages are fetched directly: no logins, default colours and fonts.`),
+  );
 }
 
 export async function closeBrowser(): Promise<void> {
-  const p = browserPromise;
-  browserPromise = null;
-  if (p) await p.then((b) => b.close()).catch(() => {});
-}
-
-/** Start Chromium ahead of the first request (saves the launch time on a cold extract). */
-export function warmBrowser(): void {
-  getBrowser().catch((e) => console.warn('[browser] launch failed:', e?.message ?? e));
-}
-
-// Small semaphore: Chromium pages are memory-hungry.
-const MAX_PAGES = 3;
-let active = 0;
-const waiters: (() => void)[] = [];
-async function acquire(): Promise<void> {
-  if (active < MAX_PAGES) {
-    active++;
-    return;
-  }
-  await new Promise<void>((r) => waiters.push(r));
-}
-function release(): void {
-  const next = waiters.shift();
-  if (next) next();
-  else active--;
-}
-
-const MAX_SUBRESOURCE_BYTES = 4 * 1024 * 1024;
-const MAX_REQUESTS = 200;
-
-export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Promise<T>): Promise<T> {
-  await acquire();
-  let context: any;
-  try {
-    const browser = await getBrowser();
-    context = await browser.newContext({
-      javaScriptEnabled: opts.javaScript,
-      userAgent: BROWSER_UA,
-      viewport: { width: 1280, height: 900 },
-      locale: 'en-US',
-      colorScheme: 'light',
-      serviceWorkers: 'block',
-    });
-    const page = await context.newPage();
-    const sheets: CapturedSheet[] = [];
-    const allowed = new Set(opts.javaScript ? ['document', 'stylesheet', 'script', 'xhr', 'fetch'] : ['document', 'stylesheet']);
-    let served = false;
-    let count = 0;
-
-    await context.route('**/*', async (route: any) => {
-      try {
-        const req = route.request();
-        const type: string = req.resourceType();
-        const url: string = req.url();
-        const method: string = req.method();
-        if (!/^https?:/i.test(url) || !allowed.has(type)) return await route.abort();
-        const isMain = type === 'document' && req.frame() === page.mainFrame();
-        if (type === 'document' && !isMain) return await route.abort(); // embeds are not needed here
-        if (isMain && !served && opts.prefetched && method === 'GET') {
-          served = true;
-          return await route.fulfill({
-            status: 200,
-            headers: { 'content-type': opts.prefetched.contentType || 'text/html' },
-            body: Buffer.from(opts.prefetched.bytes),
-          });
-        }
-        if (++count > MAX_REQUESTS) return await route.abort();
-        if (method === 'OPTIONS') {
-          return await route.fulfill({
-            status: 204,
-            headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' },
-          });
-        }
-        if (method !== 'GET' && method !== 'POST') return await route.abort();
-        const h = req.headers();
-        const { res, url: finalUrl } = await safeFetch(url, {
-          method,
-          headers: {
-            'user-agent': BROWSER_UA,
-            accept: h['accept'],
-            'accept-language': 'en-US,en;q=0.9',
-            'content-type': method === 'POST' ? h['content-type'] : undefined,
-            referer: isMain ? undefined : opts.url,
-          },
-          body: method === 'POST' ? req.postDataBuffer() : undefined,
-          signal: AbortSignal.timeout(isMain ? 15_000 : 8_000),
-        });
-        const body = await readCapped(res, isMain ? 6 * 1024 * 1024 : MAX_SUBRESOURCE_BYTES, isMain);
-        if (type === 'stylesheet' && res.ok) sheets.push({ url: finalUrl.href, text: new TextDecoder().decode(body) });
-        const status = res.status === 204 || res.status === 304 ? 200 : res.status;
-        await route.fulfill({
-          status,
-          headers: {
-            'content-type': res.headers.get('content-type') ?? (type === 'stylesheet' ? 'text/css' : 'application/octet-stream'),
-            'access-control-allow-origin': '*',
-          },
-          body: Buffer.from(body),
-        });
-      } catch {
-        await route.abort().catch(() => {});
-      }
-    });
-
-    const timeout = opts.timeoutMs ?? (opts.javaScript ? 20_000 : 8_000);
-    // A slow stylesheet/script must not sink the whole pass: on timeout we use what has loaded.
-    await page.goto(opts.url, { waitUntil: 'load', timeout }).catch((e: any) => {
-      if (!/Timeout/i.test(String(e?.message))) throw e;
-    });
-    return await fn({ page, sheets });
-  } finally {
-    await context?.close().catch(() => {});
-    release();
-  }
+  await Promise.all(SESSIONS.map((s) => browse(s, ['close'], { timeoutMs: 5000 }).catch(() => {})));
 }

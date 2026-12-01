@@ -1,25 +1,23 @@
 /**
  * URL -> ReaderDocument.
  *
- *   1. plain fetch (fast path) + Readability + block conversion
- *   2. if that is not article-like (JS-rendered shell): render in headless Chromium and re-extract
- *   3. theme: measured in Chromium on the real article elements. When step 1 sufficed this is a
- *      cheap CSS-only pass (scripts/images/fonts blocked, main document served from the bytes we
- *      already fetched) and its result is cached per origin + styling fingerprint, so later articles built from the
- *      same template skip it.
+ *   1. The page is opened in the user's Ardia browser (background tab, their logins), its rendered DOM is
+ *      read back, and Readability + block conversion run on that.
+ *   2. Theme: measured in that same tab on the real article elements, cached per origin + styling
+ *      fingerprint so later articles built from the same template skip the measurement.
+ *   3. If Ardia cannot be reached, fall back to a plain HTTP fetch with the default theme, so the app still
+ *      works for simple public pages.
  */
 import { createHash } from 'node:crypto';
 import type { ReaderDocument, Theme } from '../../shared/contracts.ts';
 import { assetRewriter, extractArticle } from './blocks.ts';
 import type { ExtractedArticle } from './blocks.ts';
-import { withPage } from './browser.ts';
+import { ArdiaError, withPage } from './browser.ts';
 import { fetchPage } from './fetchPage.ts';
 import type { FetchedPage } from './fetchPage.ts';
 import { assertPublicHost, parseTarget, ReaderError } from './net.ts';
 import { fallbackTheme, measureTheme, themeProbes } from './theme.ts';
 
-/** Enough readable text that we trust the static HTML. */
-const STATIC_MIN_CHARS = 600;
 /** Below this even the rendered page is not an article. */
 const MIN_CHARS = 140;
 
@@ -29,7 +27,8 @@ const MAX_DOCS = 200;
 
 export interface ExtractMeta {
   cache: 'hit' | 'miss';
-  source: 'static' | 'rendered';
+  /** 'ardia' = loaded in the user's browser; 'static' = plain-fetch fallback. */
+  source: 'ardia' | 'static';
   theme: 'measured' | 'template-cache' | 'fallback';
   timings: Record<string, number>;
 }
@@ -74,6 +73,8 @@ function toDocument(url: string, a: ExtractedArticle, theme: Theme): ReaderDocum
   return doc;
 }
 
+let warned = false;
+
 async function run(target: URL): Promise<{ doc: ReaderDocument; meta: ExtractMeta }> {
   const timings: Record<string, number> = {};
   const clock = () => {
@@ -81,80 +82,71 @@ async function run(target: URL): Promise<{ doc: ReaderDocument; meta: ExtractMet
     return (name: string) => (timings[name] = Math.round(performance.now() - t));
   };
 
-  let done = clock();
-  let fetchError: ReaderError | null = null;
-  const page: FetchedPage = await fetchPage(target);
-  done('fetch');
-
-  done = clock();
-  let article = extractArticle(page.html, page.url);
-  done('extract');
-
-  const finalUrl = page.url;
-  const asset = assetRewriter(finalUrl);
-  const origin = new URL(finalUrl).origin;
-  const tKey = themeKey(origin, page.html);
-  let source: ExtractMeta['source'] = 'static';
+  let article: ExtractedArticle | null = null;
+  let finalUrl = target.href;
+  let source: ExtractMeta['source'] = 'ardia';
   let theme: Theme | null = null;
   let themeSource: ExtractMeta['theme'] = 'fallback';
+  let tKey: string | null = null;
 
-  const staticOk = !!article && article.textChars >= STATIC_MIN_CHARS;
-  if (staticOk) {
-    const cached = themeCache.get(tKey);
-    if (cached && cached.expires > Date.now()) {
-      theme = cached.theme;
-      themeSource = 'template-cache';
-    } else {
+  let done = clock();
+  try {
+    await withPage({ url: target.href }, async (s) => {
+      const [html, url] = [await s.page.content(), await s.page.url()];
+      done('load');
+      if (typeof url === 'string' && /^https?:/i.test(url)) finalUrl = url;
+      // The browser followed any redirects itself; never hand back a page that ended up on a private address.
+      await assertPublicHost(parseTarget(finalUrl));
+      // An error page is not an article, however much text it has.
+      const status = await s.page.evaluate(`(performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0`).catch(() => 0);
+      if (status >= 400) throw new ReaderError('upstream_error', `${new URL(finalUrl).host} responded with HTTP ${status}`);
+      done = clock();
+      article = extractArticle(html, finalUrl);
+      done('extract');
+      if (!article || article.textChars < MIN_CHARS) return;
+
+      const origin = new URL(finalUrl).origin;
+      tKey = themeKey(origin, html);
+      const cached = themeCache.get(tKey);
+      if (cached && cached.expires > Date.now()) {
+        theme = cached.theme;
+        themeSource = 'template-cache';
+        return;
+      }
       done = clock();
       try {
-        theme = await withPage(
-          { url: finalUrl, prefetched: { bytes: page.bytes, contentType: page.contentType }, javaScript: false },
-          (s) => measureTheme(s, themeProbes(article!.blocks, article!.title), finalUrl, asset),
-        );
+        theme = await measureTheme(s, themeProbes(article.blocks, article.title), finalUrl, assetRewriter(finalUrl));
         themeSource = 'measured';
       } catch (e: any) {
-        console.warn(`[extract] theme pass failed for ${origin}: ${e?.message ?? e}`);
+        console.warn(`[extract] theme measurement failed for ${origin}: ${e?.message ?? e}`);
       }
       done('theme');
-    }
-  } else {
-    // JS-rendered shell: one browser session does both the render and the theme measurement.
+    });
+  } catch (e: any) {
+    if (e instanceof ReaderError) throw e;
+    // Ardia missing, not running, refused, or the tab failed: plain fetch still serves simple public pages.
+    if (!warned || !(e instanceof ArdiaError) || e.reason === 'failed') console.warn(`[extract] Ardia could not load ${target.href}: ${e?.message ?? e} — falling back to a direct fetch`);
+    warned = true;
     done = clock();
-    try {
-      await withPage({ url: finalUrl, prefetched: { bytes: page.bytes, contentType: page.contentType }, javaScript: true }, async (s) => {
-        await s.page.waitForLoadState('networkidle', { timeout: 4000 }).catch(() => {});
-        const html: string = await s.page.content();
-        const rendered = extractArticle(html, finalUrl);
-        if (rendered && rendered.textChars > (article?.textChars ?? 0)) {
-          article = rendered;
-          source = 'rendered';
-        }
-        if (article && article.textChars >= MIN_CHARS) {
-          try {
-            theme = await measureTheme(s, themeProbes(article.blocks, article.title), finalUrl, asset);
-            themeSource = 'measured';
-          } catch (e: any) {
-            console.warn(`[extract] theme measurement failed for ${origin}: ${e?.message ?? e}`);
-          }
-        }
-      });
-    } catch (e: any) {
-      console.warn(`[extract] render pass failed for ${finalUrl}: ${e?.message ?? e}`);
-      fetchError = e instanceof ReaderError ? e : null;
-    }
-    done('render');
+    const page: FetchedPage = await fetchPage(target);
+    done('fetch');
+    finalUrl = page.url;
+    article = extractArticle(page.html, finalUrl);
+    source = 'static';
+    theme = null;
+    themeSource = 'fallback';
+    tKey = null;
   }
 
-  if (!article || article.textChars < MIN_CHARS) {
-    if (fetchError && fetchError.code === 'timeout') throw fetchError;
-    throw new ReaderError('not_article', 'Could not find a readable article on this page');
-  }
-  // Rendered pages get their styling from scripts, which the fingerprint cannot see: never cache those.
-  if (theme && themeSource === 'measured' && source === 'static') {
+  const found = article as ExtractedArticle | null;
+  if (!found || found.textChars < MIN_CHARS) throw new ReaderError('not_article', 'Could not find a readable article on this page');
+  // (casts: the values are assigned inside the withPage callback, which the type checker cannot follow)
+  const measured = theme as Theme | null;
+  if (measured && (themeSource as ExtractMeta['theme']) === 'measured' && tKey) {
     if (themeCache.size > 500) themeCache.clear();
-    themeCache.set(tKey, { theme, expires: Date.now() + THEME_TTL_MS });
+    themeCache.set(tKey as string, { theme: measured, expires: Date.now() + THEME_TTL_MS });
   }
-  const doc = toDocument(finalUrl, article, theme ?? fallbackTheme(article.themeColor));
+  const doc = toDocument(finalUrl, found, measured ?? fallbackTheme(found.themeColor));
   return { doc, meta: { cache: 'miss', source, theme: themeSource, timings } };
 }
 
