@@ -118,17 +118,26 @@ async function cartesia(req: SpeechRequest): Promise<SpeechResult> {
   return { mime: 'audio/wav', audioBase64: wav(audio, sampleRate).toString('base64'), durationMs, timings: tidy(timings, durationMs) };
 }
 
+function silence(req: SpeechRequest): SpeechResult {
+  const timings = tokens(req.text).map((w) => ({ start: w.start, end: w.end, startMs: 0, endMs: 250 }));
+  return { mime: 'audio/wav', audioBase64: wav(Buffer.alloc(4000), 8000).toString('base64'), durationMs: 250, timings };
+}
+
 export async function synthesize(req: SpeechRequest): Promise<SpeechResult> {
   if (req.voice.provider === 'mock') return mock(req);
   // Providers reject text with nothing to pronounce (a stray "[" or "—" paragraph): give it a short silence instead.
-  if (!/[\p{L}\p{N}]/u.test(req.text)) {
-    const timings = tokens(req.text).map((w) => ({ start: w.start, end: w.end, startMs: 0, endMs: 250 }));
-    return { mime: 'audio/wav', audioBase64: wav(Buffer.alloc(4000), 8000).toString('base64'), durationMs: 250, timings };
-  }
+  if (!/[\p{L}\p{N}]/u.test(req.text)) return silence(req);
   const hash = createHash('sha256').update(JSON.stringify([req.voice, req.lang || '', req.text])).digest('hex');
   const file = path.join(CACHE_DIR, hash + '.json');
   if (existsSync(file)) return JSON.parse(await readFile(file, 'utf8'));
-  const res = req.voice.provider === 'elevenlabs' ? await elevenlabs(req) : await cartesia(req);
+  let res: SpeechResult;
+  try { res = req.voice.provider === 'elevenlabs' ? await elevenlabs(req) : await cartesia(req); }
+  catch (e) {
+    // Text the provider refuses as input (e.g. a bare footnote marker "[1]") is skipped rather than stopping playback.
+    if (!/invalid|\b(400|422)\b/i.test((e as Error).message)) throw e;
+    console.warn(`[speech] skipped ${JSON.stringify(req.text.slice(0, 60))}: ${(e as Error).message}`);
+    res = silence(req);
+  }
   await mkdir(CACHE_DIR, { recursive: true }); await writeFile(file, JSON.stringify(res));
   return res;
 }

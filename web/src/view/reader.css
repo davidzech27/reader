@@ -507,3 +507,12 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* ───────── Minimal mode: the page is the text. Chrome is reduced to what carries information. ─────────
+   Kept: title, progress hairline, one play/pause button, the scrub rail, the speed numeral. */
+.rd-site, .rd-meta, .rd-listen,
+.rd-dock-label, .rd-dock-rate,
+.rd-card-held, .rd-holdframe,
+.rd-card-scrub,
+.rd-speed-sub, .rd-gauge { display: none !important; }
+.rd-dock { background: none !important; border: 0 !important; box-shadow: none !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; padding: 0 !important; }
