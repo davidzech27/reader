@@ -126,7 +126,7 @@ for (const variant of ['', '?scroller=element']) {
     assert.deepEqual(after.calls, ['pause', 'play']);
   });
 
-  await check(label + 'scrub: no jump on activation, top edge => 0, bottom edge => max, release seeks + resumes', async () => {
+  await check(label + 'scrub: no jump on activation, 4 screens per screen of drag, release seeks + resumes', async () => {
     await f.park(3000, true);
     await f.down(200, 420);
     await sleep(350);
@@ -143,20 +143,18 @@ for (const variant of ['', '?scroller=element']) {
     const s1 = await f.st();
     assert.equal(s1.mode, 'scrubbing');
     const maxStep = await f.page.evaluate(() => window.__maxStep);
-    // 24px of slow finger travel on a ~40px/px article: continuous and fine-grained, no jump
-    assert.ok(maxStep <= 8, `largest single scroll step at activation: ${maxStep}px`);
-    assert.ok(Math.abs(s1.top - top0) <= 24 * 3 + 2, `moved ${s1.top - top0}px for <=24px of slow travel`);
-    await f.glide(200, 444, 6, 14, 16); // to the top edge of the screen
+    // 24px of slow finger travel at 4px/px: continuous, no jump
+    assert.ok(maxStep <= 60, `largest single scroll step at activation: ${maxStep}px`);
+    assert.ok(Math.abs(s1.top - top0) <= 24 * 4 + 2, `moved ${s1.top - top0}px for <=24px of travel`);
+    await f.glide(200, 444, 244, 14, 16); // 200px up => 800px back
     await sleep(300);
-    assert.equal((await f.st()).top, 0);
-    await f.glide(200, 6, 838, 14, 16); // to the bottom edge
-    await sleep(300);
-    const sb = await f.st();
-    assert.ok(Math.abs(sb.top - sb.max) <= 1, `bottom: ${sb.top} vs ${sb.max}`);
-    await f.glide(200, 838, 300, 14, 16);
+    const s2 = await f.st();
+    assert.ok(Math.abs((s1.top - s2.top) - 800) <= 8, `200px up moved ${s1.top - s2.top}px`);
+    await f.glide(200, 244, 6, 14, 16);
+    await f.glide(200, 6, 344, 14, 16); // net 100px down from s2 => 400px forward
     await sleep(300);
     const mid = await f.st();
-    assert.ok(mid.top > 0 && mid.top < mid.max);
+    assert.ok(Math.abs((mid.top - s2.top) - 400) <= 8, `net 100px down moved ${mid.top - s2.top}px`);
     assert.equal(mid.status, 'paused');
     await f.up();
     await sleep(60);
@@ -258,9 +256,11 @@ for (const variant of ['', '?scroller=element']) {
     await f.touch('touchStart', [[150, 430, 0], [300, 700, 1]]);
     await f.touch('touchMove', [[150, 430, 0], [300, 650, 1]]);
     assert.equal((await f.st()).mode, 'scrubbing');
-    await f.touch('touchMove', [[150, 6, 0], [300, 650, 1]]);
+    const before2 = (await f.st()).top;
+    await f.touch('touchMove', [[150, 330, 0], [300, 650, 1]]);
     await sleep(600);
-    assert.equal((await f.st()).top, 0);
+    const moved2 = before2 - (await f.st()).top;
+    assert.ok(Math.abs(moved2 - 400) <= 8, `primary finger 100px up moved ${moved2}px`);
     await f.touch('touchEnd', []);
     await sleep(50);
     const s = await f.st();
@@ -310,20 +310,18 @@ for (const variant of ['', '?scroller=element']) {
     assert.deepEqual(s.calls, ['pause', 'play']);
   });
 
-  await check(label + 'rotation mid-scrub recalibrates the edges', async () => {
+  await check(label + 'rotation mid-scrub keeps scrubbing at the same gain', async () => {
     await f.park(3000, true);
     await f.down(200, 300); await sleep(350);
     await f.glide(200, 300, 330, 6, 16);
     await f.page.setViewportSize({ width: 844, height: 390 });
     await sleep(250);
     assert.equal((await f.st()).mode, 'scrubbing');
-    await f.glide(200, 330, 386, 8, 16); // new bottom edge
+    const r0 = (await f.st()).top;
+    await f.glide(200, 330, 380, 8, 16);
     await sleep(300);
-    const s = await f.st();
-    assert.ok(Math.abs(s.top - s.max) <= 1, `bottom after rotate: ${s.top} vs ${s.max}`);
-    await f.glide(200, 386, 4, 12, 16);
-    await sleep(300);
-    assert.equal((await f.st()).top, 0);
+    const r1 = (await f.st()).top;
+    assert.ok(Math.abs((r1 - r0) - 200) <= 8, `50px down after rotate moved ${r1 - r0}px`);
     await f.up(); await sleep(50);
     await f.page.setViewportSize({ width: 390, height: 844 });
     await sleep(200);
@@ -365,7 +363,7 @@ for (const variant of ['', '?scroller=element']) {
     const { view, player } = window.__demo; const s = player.getState();
     return { status: s.status, mode: view.mode, top: view.scroller.scrollTop, max: view.scroller.scrollHeight - view.scroller.clientHeight, calls: player.calls.slice() };
   });
-  await check('[mouse] click toggles; press-hold pauses; drag scrubs to both ends; link click works', async () => {
+  await check('[mouse] click toggles; press-hold pauses; drag scrubs; link click works', async () => {
     await page.mouse.click(500, 400);
     assert.equal((await st()).status, 'playing');
     await sleep(400);
@@ -373,13 +371,11 @@ for (const variant of ['', '?scroller=element']) {
     await page.mouse.down();
     await sleep(350);
     assert.equal((await st()).mode, 'held');
-    await page.mouse.move(500, 2, { steps: 20 });
-    await sleep(300);
-    assert.equal((await st()).top, 0);
-    await page.mouse.move(500, 798, { steps: 30 });
+    const m0 = (await st()).top;
+    await page.mouse.move(500, 600, { steps: 20 });
     await sleep(300);
     const s = await st();
-    assert.ok(Math.abs(s.top - s.max) <= 1);
+    assert.ok(Math.abs((s.top - m0) - Math.min(4 * 190, s.max - m0)) <= 48, `mouse drag moved ${s.top - m0}px`);
     await page.mouse.up();
     await sleep(50);
     const a = await st();

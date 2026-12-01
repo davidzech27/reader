@@ -10,8 +10,8 @@ import {
 export interface PlayerOptions {
   voice: VoiceRef;
   /** Defaults to POST /api/speech. Injectable for tests and demos. */
-  fetchSpeech?: (req: SpeechRequest) => Promise<SpeechResult>;
-  /** How many upcoming blocks to synthesize ahead of the playhead. */
+  fetchSpeech?: (req: SpeechRequest, signal?: AbortSignal) => Promise<SpeechResult>;
+  /** How many upcoming segments (sentences) to synthesize ahead of the playhead. */
   prefetch?: number;
   initialRate?: number;
 }
@@ -22,8 +22,8 @@ interface Clip { url: string; startsMs: number[]; durationMs: number }
 // 0.1s of silence: played inside the first user gesture so iOS lets later programmatic play() calls through.
 const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
 
-async function defaultFetchSpeech(req: SpeechRequest): Promise<SpeechResult> {
-  const r = await fetch('/api/speech', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req) });
+async function defaultFetchSpeech(req: SpeechRequest, signal?: AbortSignal): Promise<SpeechResult> {
+  const r = await fetch('/api/speech', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req), signal });
   const j = await r.json();
   if (!r.ok) throw new Error(j?.error?.message || `Speech request failed (${r.status})`);
   return j as SpeechResult;
@@ -37,28 +37,37 @@ function toBlobUrl(res: SpeechResult): string {
 
 export function createPlayer(doc: ReaderDocument, words: Word[], opts: PlayerOptions): Player {
   const fetchSpeech = opts.fetchSpeech ?? defaultFetchSpeech;
-  const ahead = opts.prefetch ?? 2;
+  const ahead = opts.prefetch ?? 3;
 
-  // One segment per text block that has words.
+  // Segments are sentences (never crossing a block). Short units mean a seek anywhere only has to
+  // synthesize one sentence before audio starts, and any part of the article can be requested out of order.
+  const MIN_CHARS = 60, MAX_CHARS = 500;
   const segments: Segment[] = [];
-  const segOfBlock = new Map<number, number>();
-  for (const w of words) {
-    let si = segOfBlock.get(w.blockIndex);
-    if (si === undefined) {
-      const block = doc.blocks[w.blockIndex];
-      if (!isTextBlock(block)) continue;
-      si = segments.push({ text: blockSpeechText(block), firstWord: w.index, wordCount: 0 }) - 1;
-      segOfBlock.set(w.blockIndex, si);
-    }
-    segments[si].wordCount++;
+  const segOf: number[] = new Array(words.length);
+  const blockText = new Map<number, string>();
+  let start = 0; // first word of the segment being built
+  const close = (endWord: number) => {
+    const first = words[start], last = words[endWord];
+    const si = segments.push({ text: blockText.get(first.blockIndex)!.slice(first.start, last.end), firstWord: start, wordCount: endWord - start + 1 }) - 1;
+    for (let i = start; i <= endWord; i++) segOf[i] = si;
+    start = endWord + 1;
+  };
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i], block = doc.blocks[w.blockIndex];
+    if (!blockText.has(w.blockIndex)) blockText.set(w.blockIndex, isTextBlock(block) ? blockSpeechText(block) : '');
+    const next = words[i + 1];
+    const chars = w.end - words[start].start;
+    const lastOfBlock = !next || next.blockIndex !== w.blockIndex;
+    const sentenceEnd = /[.!?…]["”’')\]]*$/.test(w.text);
+    if (lastOfBlock || (sentenceEnd && chars >= MIN_CHARS) || chars >= MAX_CHARS) close(i);
   }
-  const segOfWord = (i: number) => segOfBlock.get(words[i].blockIndex)!;
+  const segOfWord = (i: number) => segOf[i];
 
   const audio = new Audio();
   audio.preload = 'auto';
   (audio as any).preservesPitch = true; (audio as any).webkitPreservesPitch = true;
 
-  const clips = new Map<number, Promise<Clip>>();
+  const clips = new Map<number, { promise: Promise<Clip>; ctl: AbortController; done: boolean }>();
   const listeners = new Set<(s: PlayerState) => void>();
   let state: PlayerState = { status: 'idle', wordIndex: 0, wordCount: words.length, rate: clampRate(opts.initialRate ?? RATE_DEFAULT) };
   let wantPlaying = false, unlocked = false, destroyed = false;
@@ -77,27 +86,38 @@ export function createPlayer(doc: ReaderDocument, words: Word[], opts: PlayerOpt
   function fail(e: unknown) { wantPlaying = false; audio.pause(); set({ status: 'error', error: e instanceof Error ? e.message : String(e) }); }
 
   function clip(si: number): Promise<Clip> {
-    let p = clips.get(si);
-    if (!p) {
-      p = fetchSpeech({ text: segments[si].text, voice: opts.voice, lang: doc.lang }).then((res) => ({
-        url: toBlobUrl(res), startsMs: res.timings.map((t) => t.startMs), durationMs: res.durationMs,
-      }));
-      p.catch(() => clips.delete(si)); // allow retry
-      clips.set(si, p);
+    let e = clips.get(si);
+    if (!e) {
+      const ctl = new AbortController();
+      const entry = { ctl, done: false, promise: null as unknown as Promise<Clip> };
+      const promise = entry.promise = fetchSpeech({ text: segments[si].text, voice: opts.voice, lang: doc.lang }, ctl.signal).then((res) => {
+        entry.done = true;
+        return { url: toBlobUrl(res), startsMs: res.timings.map((t) => t.startMs), durationMs: res.durationMs };
+      });
+      e = entry;
+      promise.catch(() => { if (clips.get(si) === entry) clips.delete(si); }); // allow retry
+      clips.set(si, e);
     }
-    return p;
+    return e.promise;
   }
-  function prefetch(from: number) { for (let i = from; i < Math.min(segments.length, from + ahead + 1); i++) clip(i).catch(() => {}); }
+  /** Request segment `from` and the next few; cancel unfinished requests elsewhere so a skip is never queued behind them. */
+  function prefetch(from: number) {
+    const to = Math.min(segments.length - 1, from + ahead);
+    for (const [si, e] of clips) if (!e.done && (si < from || si > to)) { e.ctl.abort(); clips.delete(si); }
+    for (let i = from; i <= to; i++) clip(i).catch(() => {});
+  }
 
   function applyRate() { audio.defaultPlaybackRate = state.rate; audio.playbackRate = state.rate; }
 
   /** Put segment si in the element positioned at word `wi`, then play if wanted. */
   async function load(si: number, wi: number) {
     const my = ++seq;
+    // Stop the old clip now: otherwise it keeps talking (and can run on into its successor) while the new one loads.
+    audio.pause(); loaded = -1; loadedClip = null;
     if (wantPlaying) set({ status: 'loading', wordIndex: wi, error: undefined }); else set({ wordIndex: wi });
     prefetch(si);
     let c: Clip;
-    try { c = await clip(si); } catch (e) { if (my === seq) fail(e); return; }
+    try { c = await clip(si); } catch (e) { if (my === seq && !destroyed) fail(e); return; }
     if (my !== seq || destroyed) return;
     loaded = si; loadedClip = c;
     audio.src = c.url; applyRate();
@@ -157,7 +177,7 @@ export function createPlayer(doc: ReaderDocument, words: Word[], opts: PlayerOpt
     subscribe(l) { listeners.add(l); return () => listeners.delete(l); },
     destroy() {
       destroyed = true; wantPlaying = false; audio.pause(); audio.removeAttribute('src'); cancelAnimationFrame(raf); listeners.clear();
-      for (const p of clips.values()) p.then((c) => URL.revokeObjectURL(c.url)).catch(() => {});
+      for (const e of clips.values()) { if (!e.done) e.ctl.abort(); e.promise.then((c) => URL.revokeObjectURL(c.url)).catch(() => {}); }
     },
   };
 }

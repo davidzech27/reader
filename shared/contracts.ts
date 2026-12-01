@@ -282,10 +282,9 @@ export interface Player {
  * Gesture semantics (v1):
  *   hold still (~250ms, <~10px drift)   -> player.pause(); mode 'held'. Native scrolling is untouched
  *                                          until the hold activates; a moving finger is a normal scroll.
- *   drag while held                     -> mode 'scrubbing'; absolute scroll mapping, piecewise-linear
- *                                          from the grab point: finger at top edge of the viewport =>
- *                                          article scrolled to its very top, bottom edge => very bottom,
- *                                          no jump at touch-down.
+ *   drag while held                     -> mode 'scrubbing'; relative scroll at a fixed gain: one full screen
+ *                                          height of finger travel scrolls N screens (default 4, finger down =
+ *                                          forward), no jump at touch-down, clamped at the article's ends.
  *   release after a hold                -> if scrubbed, player.seekToWord(view.wordAtReadingLine());
  *                                          then resume playback if it was playing before the hold.
  *   double-tap, hold on 2nd tap, drag   -> mode 'speed'; playback KEEPS PLAYING so the change is heard;

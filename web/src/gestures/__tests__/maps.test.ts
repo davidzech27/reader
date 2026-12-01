@@ -5,82 +5,49 @@ import { RateMapper } from '../rateMap.ts';
 
 const geo = { top: 40, bottom: 760, maxScroll: 30000 };
 
-test('scrub: no jump at the anchor', () => {
+test('scrub: no jump at the start', () => {
   const m = new ScrubMapper(geo, 400, 12345, 0);
-  assert.equal(m.absolute(400), 12345);
+  assert.equal(m.target, 12345);
   assert.equal(m.update(400, 16), 12345);
-  // 1px of travel moves by at most the fine gain when slow
-  const s = m.update(401, 200);
-  assert.ok(Math.abs(s - 12345) <= 3.0001, `slow 1px moved ${s - 12345}`);
 });
 
-test('scrub: edges are calibrated regardless of path and speed', () => {
-  let seed = 7;
-  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  for (let trial = 0; trial < 200; trial++) {
-    const y0 = 60 + rnd() * 680;
-    const s0 = rnd() * geo.maxScroll;
-    const m = new ScrubMapper(geo, y0, s0, 0);
-    let y = y0, t = 0, prev = s0;
-    for (let i = 0; i < 60; i++) {
-      const ny = Math.min(790, Math.max(10, y + (rnd() - 0.5) * (rnd() < 0.3 ? 300 : 12)));
-      t += 8 + rnd() * 120;
-      const s = m.update(ny, t);
-      assert.ok(s >= 0 && s <= geo.maxScroll);
-      // monotonic: finger down never scrolls up and vice versa
-      if (ny > y) assert.ok(s >= prev - 1e-6, 'down => not up');
-      if (ny < y) assert.ok(s <= prev + 1e-6, 'up => not down');
-      if (ny <= geo.top) assert.equal(s, 0);
-      if (ny >= geo.bottom) assert.equal(s, geo.maxScroll);
-      y = ny; prev = s;
-    }
-    t += 500; // even creeping to the edge at fine speed lands exactly
-    for (let yy = y; yy > geo.top - 2; yy -= 1) { t += 40; m.update(yy, t); }
-    assert.equal(m.target, 0);
-    for (let yy = geo.top; yy < geo.bottom + 2; yy += 1) { t += 40; m.update(yy, t); }
-    assert.equal(m.target, geo.maxScroll);
+test('scrub: a given drag moves a given number of viewports, wherever and however fast', () => {
+  for (const [y0, s0] of [[100, 5000], [400, 12345], [700, 20000]] as const) {
+    const fast = new ScrubMapper(geo, y0, s0, 0);
+    assert.equal(fast.update(y0 + 50, 5), s0 + 200); // default: 4 px per finger px, finger down = forward
+    const slow = new ScrubMapper(geo, y0, s0, 0);
+    let t = 0, y = y0;
+    for (let i = 0; i < 50; i++) { y -= 1; t += 100; slow.update(y, t); }
+    assert.equal(slow.target, s0 - 200);
   }
+  const custom = new ScrubMapper(geo, 400, 10000, 0, { viewportsPerScreen: 10 });
+  assert.equal(custom.update(500, 16), 11000);
 });
 
-test('scrub: fast sweep is the plain absolute map; slow creep is finer but bounded', () => {
-  const fast = new ScrubMapper(geo, 400, 10000, 0);
-  let t = 0;
-  for (let y = 400; y <= 580; y += 30) { t += 16; fast.update(y, t); }
-  const abs = 10000 + (20000 * 180) / 360;
-  assert.ok(Math.abs(fast.target - abs) < 600, `fast ${fast.target} vs ${abs}`);
-
-  const slow = new ScrubMapper(geo, 400, 10000, 0);
-  t = 0;
-  for (let y = 400; y <= 430; y += 1) { t += 50; slow.update(y, t); } // 20px/s
-  assert.ok(slow.target - 10000 <= 30 * 3 + 1, `slow moved ${slow.target - 10000}`);
-  // no cliff at the edge: creeping all the way down, the largest single step stays bounded
-  let maxStep = 0, prev = slow.target;
-  for (let y = 431; y <= 760; y += 1) { t += 50; const s = slow.update(y, t); maxStep = Math.max(maxStep, s - prev); prev = s; }
-  assert.equal(slow.target, geo.maxScroll);
-  assert.ok(maxStep <= (30000 / 720) * 3 + 1, `max step ${maxStep}`);
-});
-
-test('scrub: short article is purely absolute', () => {
-  const g = { top: 40, bottom: 760, maxScroll: 900 };
-  const m = new ScrubMapper(g, 400, 450, 0);
-  let t = 0;
-  for (let y = 400; y <= 580; y += 1) { t += 50; m.update(y, t); }
-  assert.ok(Math.abs(m.target - (450 + (450 * 180) / 360)) < 1e-6);
-});
-
-test('scrub: geometry change mid-gesture keeps position and recalibrates edges', () => {
+test('scrub: path independent away from the ends', () => {
   const m = new ScrubMapper(geo, 400, 10000, 0);
-  m.update(500, 16);
-  const before = m.target;
-  m.setGeometry({ top: 30, bottom: 345, maxScroll: 52000 }); // rotated to landscape; finger now below bottom
-  assert.equal(m.target, before);
-  assert.equal(m.update(345, 40), 52000);
-  assert.equal(m.update(30, 60), 0);
+  for (const y of [520, 130, 690, 222, 400]) m.update(y, 1);
+  assert.equal(m.target, 10000);
 });
 
-test('scrub: grab at top of article / zero-length article', () => {
-  const m = new ScrubMapper(geo, 400, 0, 0);
-  assert.equal(m.update(200, 16), 0);
+test('scrub: clamps at both ends and reverses immediately', () => {
+  const m = new ScrubMapper(geo, 400, 300, 0);
+  assert.equal(m.update(100, 16), 0);       // 1200px of pull against 300px of room
+  assert.equal(m.update(110, 32), 40);      // no overshoot to unwind
+  const e = new ScrubMapper(geo, 400, geo.maxScroll - 100, 0);
+  assert.equal(e.update(700, 16), geo.maxScroll);
+  assert.equal(e.update(690, 32), geo.maxScroll - 40);
+});
+
+test('scrub: geometry change mid-gesture keeps position and adopts the new limit', () => {
+  const m = new ScrubMapper(geo, 400, 10000, 0);
+  m.update(450, 16);
+  m.setGeometry({ top: 20, bottom: 370, maxScroll: 10100 });
+  assert.equal(m.target, 10100);
+  assert.equal(m.update(440, 32), 10060);
+});
+
+test('scrub: zero-length article', () => {
   const z = new ScrubMapper({ top: 40, bottom: 760, maxScroll: 0 }, 400, 0, 0);
   assert.equal(z.update(700, 16), 0);
 });

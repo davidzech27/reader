@@ -1,13 +1,13 @@
 /**
  * Integration: entry screen -> /api/extract -> view + player + gestures.
- * The article URL lives in ?url= so reload and the back button work; ?voice=provider:voiceId[:model] picks the voice.
+ * The article URL lives in ?url= so reload and the back button work; ?voice=provider:voiceId[:model] picks the voice; ?scrub=N sets the scrub gain.
  */
 import { tokenize, type ApiError, type ReaderDocument, type VoiceRef } from '../../shared/contracts.ts';
 import { renderEntry, renderReader, TOGGLE_EVENT } from './view/index.ts';
 import { createPlayer } from './player/index.ts';
-import { attachGestures } from './gestures/index.ts';
+import { attachGesturesWith } from './gestures/index.ts';
 
-const DEFAULT_VOICE: VoiceRef = { provider: 'cartesia', voiceId: 'b24f41fd-00a3-4cd8-992a-a0c9f13f3ef1', model: 'sonic-3' }; // Clive, until the ranker picks a winner
+const DEFAULT_VOICE: VoiceRef = { provider: 'cartesia', voiceId: '25d7abcb-4d6d-4aca-adce-8a1c85620c8b', model: 'sonic-3' }; // Jessica — the user's pick from the blind ranker
 const RATE_KEY = 'reader.rate';
 
 const mount = document.getElementById('app')!;
@@ -41,7 +41,9 @@ function open(doc: ReaderDocument) {
     view.setCurrentWord(s.status === 'idle' ? null : s.wordIndex);
     if (s.rate !== lastRate) { lastRate = s.rate; try { localStorage.setItem(RATE_KEY, String(s.rate)); } catch { /* optional */ } }
   });
-  attachGestures({ view, player });
+  // ?scrub=N tunes how many screens a full-screen drag scrolls while holding (default 4).
+  const scrub = Number(params.get('scrub'));
+  attachGesturesWith({ view, player }, scrub > 0 ? { scrub: { viewportsPerScreen: scrub } } : {});
   mount.addEventListener(TOGGLE_EVENT, () => {
     const st = player.getState().status;
     if (st === 'playing' || st === 'loading') player.pause(); else player.play();
