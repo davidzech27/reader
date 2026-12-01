@@ -3,8 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "server": "NODE_USE_ENV_PROXY=1 tsx watch server/index.ts",
-    "web": "vite web --host",
+    "server": "bun --watch server/index.ts",
+    "web": "bunx --bun vite web --host",
+    "test": "bun test web/src/gestures/__tests__ && bun server/extract/test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -15,6 +16,7 @@
     "linkedom": "^0.18.15",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vite": "^8.4.0"
+    "vite": "^8.4.0",
+    "playwright": "^1.63.0"
   }
 }
