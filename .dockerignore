@@ -1,0 +1,7 @@
+node_modules
+.git
+.cache
+docs
+elo/samples
+*.log
+.env
