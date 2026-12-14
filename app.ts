@@ -18,11 +18,13 @@ const server = Bun.serve({
     '/view-demo.html': viewDemo,
     '/gesture-demo.html': gestureDemo,
     '/api/*': (req, srv) => app.fetch(req, { ip: srv.requestIP(req)?.address }),
+    '/mcp': (req, srv) => app.fetch(req, { ip: srv.requestIP(req)?.address }),
   },
   fetch: () => new Response('Not found', { status: 404 }),
 });
 
 console.log(`Reader running at ${server.url}`);
+console.log(`  reading history over MCP: ${server.url}mcp  (or stdio: bun ${import.meta.dir}/mcp.ts)`);
 if (!process.env.CARTESIA_API_KEY) console.log('  note: CARTESIA_API_KEY is not set — speech will fail');
 if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) console.log('  note: ANTHROPIC_API_KEY is not set — the outline needs it (or an `ant auth login` profile)');
 warmBrowser();

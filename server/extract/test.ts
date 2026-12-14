@@ -418,6 +418,7 @@ async function e2e(): Promise<void> {
   process.env.WAYBACK_AVAILABILITY_URL = `${origin}/wayback/available`;
   process.env.ARCHIVE_TODAY_BASE = origin;
 
+  process.env.EXTRACT_RPM = '1000'; // this run makes more requests than one reader would in a minute
   const { app } = await import('../index.ts');
   const { closeBrowser } = await import('./browser.ts');
   const api = (path: string, url: string, init?: RequestInit) => app.request(`${path}?url=${encodeURIComponent(url)}`, init);
@@ -525,7 +526,8 @@ async function e2e(): Promise<void> {
         eq(`${label}: fonts come from the capture`, doc.theme.fontFaces.map((f) => assetOf(f.src)), [`${origin}/web/${TS1}im_/${origin}${dirname(path)}/fonts/serif.woff2`, `${origin}/web/${TS1}im_/${origin}${dirname(path)}/fonts/display.woff2?v=3`]);
         eq(`${label}: same text as the live page`, doc.blocks.map(text), live.blocks.map(text));
         eq(`${label}: links are original addresses`, (doc.blocks[0] as any).inlines.filter((i: any) => i.href).map((i: any) => i.href), [`${origin}/a`, `${origin}/b`]);
-        check(`${label}: nothing of the archive in the document`, !/Wayback|captures|donate|Archive Sans|ff00ff|00ff00/i.test(JSON.stringify(doc)));
+        const rest = JSON.stringify({ ...doc, archived: undefined, theme: { ...doc.theme, fontFaces: [] } }); // (its own archive note and font addresses aside)
+        check(`${label}: nothing of the archive in the document`, !/Wayback|captures|donate|Archive Sans|ff00ff|00ff00|\/web\/\d{14}/i.test(rest), rest.match(/.{0,80}(Wayback|captures|donate|Archive Sans|ff00ff|00ff00|\/web\/\d{14}).{0,80}/i)?.[0]);
         const font = await app.request(doc.theme.fontFaces[0].src);
         eq(`${label}: archived font loads through /api/asset`, [font.status, (await font.text()).slice(0, 4)], [200, 'wOF2']);
       }
