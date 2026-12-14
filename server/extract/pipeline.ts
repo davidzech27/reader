@@ -7,9 +7,16 @@
  *      fingerprint so later articles built from the same template skip the measurement.
  *   3. If Ardia cannot be reached, fall back to a plain HTTP fetch with the default theme, so the app still
  *      works for simple public pages.
+ *   4. If the page is gone (404/410/5xx, dead host) or no longer has an article on it, the same two steps run
+ *      on an archived copy (see archive.ts). The document keeps the original address and says it is archived.
  */
 import { createHash } from 'node:crypto';
 import type { ReaderDocument, Theme } from '../../shared/contracts.ts';
+import {
+  archivedAssetUrl, archiveTodayContent, archiveTodayLookup, cleanArchiveDom, parseWayback, stripChromeExpression,
+  unwrapArchiveUrl, waybackClosest, waybackHistory, waybackOrigin, waybackSnapshot,
+} from './archive.ts';
+import type { Snapshot } from './archive.ts';
 import { assetRewriter, extractArticle } from './blocks.ts';
 import type { ExtractedArticle } from './blocks.ts';
 import { ArdiaError, withPage } from './browser.ts';
@@ -27,8 +34,8 @@ const MAX_DOCS = 200;
 
 export interface ExtractMeta {
   cache: 'hit' | 'miss';
-  /** 'ardia' = loaded in the user's browser; 'static' = plain-fetch fallback. */
-  source: 'ardia' | 'static';
+  /** 'ardia' = loaded in the user's browser; 'static' = plain-fetch fallback. An archived copy is prefixed with its archive: 'wayback+ardia'. */
+  source: string;
   theme: 'measured' | 'template-cache' | 'fallback';
   timings: Record<string, number>;
 }
@@ -39,6 +46,7 @@ const themeCache = new Map<string, { theme: Theme; expires: number }>();
 const inflight = new Map<string, Promise<{ doc: ReaderDocument; meta: ExtractMeta }>>();
 
 export function clearCaches(): void {
+  noArchive.clear();
   docCache.clear();
   themeCache.clear();
 }
@@ -75,8 +83,33 @@ function toDocument(url: string, a: ExtractedArticle, theme: Theme): ReaderDocum
 
 let warned = false;
 
-async function run(target: URL): Promise<{ doc: ReaderDocument; meta: ExtractMeta }> {
-  const timings: Record<string, number> = {};
+type Result = { doc: ReaderDocument; meta: ExtractMeta };
+
+/** Extraction of an archived page: original addresses for links, archived copies for assets, no archive chrome. */
+export function extractArchived(html: string, snap: Snapshot, target: URL, pageUrl: string): { article: ExtractedArticle | null; snap: Snapshot } {
+  if (snap.source === 'wayback') {
+    const proxy = assetRewriter(waybackOrigin());
+    return {
+      snap,
+      article: extractArticle(html, snap.original, {
+        link: unwrapArchiveUrl,
+        asset: (abs) => proxy(archivedAssetUrl(abs, snap)),
+        prepare: (d) => cleanArchiveDom(d, 'wayback'),
+      }),
+    };
+  }
+  // archive.today: only the snapshot container is ever looked at.
+  const inner = archiveTodayContent(html);
+  if (!inner) return { article: null, snap };
+  const at = { ...snap, snapshotUrl: pageUrl, capturedAt: inner.capturedAt };
+  return { snap: at, article: extractArticle(inner.html, pageUrl, { link: unwrapArchiveUrl, asset: assetRewriter(pageUrl), hostUrl: target.href }) };
+}
+
+/**
+ * Load one page (the live one, or an archived copy of it when `via` is given) and turn it into a document.
+ * Browser first; a plain fetch when Ardia cannot be reached.
+ */
+async function load(target: URL, timings: Record<string, number>, via?: Snapshot): Promise<Result> {
   const clock = () => {
     const t = performance.now();
     return (name: string) => (timings[name] = Math.round(performance.now() - t));
@@ -84,29 +117,43 @@ async function run(target: URL): Promise<{ doc: ReaderDocument; meta: ExtractMet
 
   let article: ExtractedArticle | null = null;
   let finalUrl = target.href;
-  let source: ExtractMeta['source'] = 'ardia';
+  let snap: Snapshot | undefined = via;
+  let browser = true;
   let theme: Theme | null = null;
   let themeSource: ExtractMeta['theme'] = 'fallback';
   let tKey: string | null = null;
+  const openUrl = via ? via.openUrl : target.href;
 
   let done = clock();
   try {
-    await withPage({ url: target.href }, async (s) => {
+    await withPage({ url: openUrl }, async (s) => {
+      // The archive's toolbar and stylesheets must be gone before the page is read or measured.
+      if (via) await s.page.evaluate(stripChromeExpression(via.source)).catch(() => 0);
       const [html, url] = [await s.page.content(), await s.page.url()];
       done('load');
-      if (typeof url === 'string' && /^https?:/i.test(url)) finalUrl = url;
+      let tabUrl = openUrl;
+      if (typeof url === 'string' && /^https?:/i.test(url)) tabUrl = url;
       // The browser followed any redirects itself; never hand back a page that ended up on a private address.
-      await assertPublicHost(parseTarget(finalUrl));
+      await assertPublicHost(parseTarget(tabUrl));
       // An error page is not an article, however much text it has.
       const status = await s.page.evaluate(`(performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0`).catch(() => 0);
-      if (status >= 400) throw new ReaderError('upstream_error', `${new URL(finalUrl).host} responded with HTTP ${status}`);
+      if (status >= 400) throw new ReaderError('upstream_error', `${new URL(tabUrl).host} responded with HTTP ${status}`);
       done = clock();
-      article = extractArticle(html, finalUrl);
+      if (via?.source === 'wayback') {
+        // Wayback redirects to the capture it actually has; anything else is not a capture at all.
+        const at = parseWayback(tabUrl);
+        if (!at) throw new ReaderError('not_article', 'The archive did not return a capture');
+        snap = waybackSnapshot(at.original, at.ts);
+      }
+      if (snap) ({ article, snap } = extractArchived(html, snap, target, tabUrl));
+      else article = extractArticle(html, (finalUrl = tabUrl));
       done('extract');
       if (!article || article.textChars < MIN_CHARS) return;
+      // archive.today re-inlines every style under its own wrapper: nothing measured there can be trusted.
+      if (snap?.source === 'archive.today') return;
 
-      const origin = new URL(finalUrl).origin;
-      tKey = themeKey(origin, html);
+      const origin = new URL(snap ? snap.original : finalUrl).origin;
+      tKey = themeKey(snap ? `${snap.source}:${origin}` : origin, html);
       const cached = themeCache.get(tKey);
       if (cached && cached.expires > Date.now()) {
         theme = cached.theme;
@@ -115,7 +162,9 @@ async function run(target: URL): Promise<{ doc: ReaderDocument; meta: ExtractMet
       }
       done = clock();
       try {
-        theme = await measureTheme(s, themeProbes(article.blocks, article.title), finalUrl, assetRewriter(finalUrl));
+        const s0 = snap;
+        const proxy = s0 ? assetRewriter(waybackOrigin()) : assetRewriter(finalUrl);
+        theme = await measureTheme(s, themeProbes(article.blocks, article.title), tabUrl, s0 ? (abs) => proxy(archivedAssetUrl(abs, s0)) : proxy);
         themeSource = 'measured';
       } catch (e: any) {
         console.warn(`[extract] theme measurement failed for ${origin}: ${e?.message ?? e}`);
@@ -125,17 +174,24 @@ async function run(target: URL): Promise<{ doc: ReaderDocument; meta: ExtractMet
   } catch (e: any) {
     if (e instanceof ReaderError) throw e;
     // Ardia missing, not running, refused, or the tab failed: plain fetch still serves simple public pages.
-    if (!warned || !(e instanceof ArdiaError) || e.reason === 'failed') console.warn(`[extract] Ardia could not load ${target.href}: ${e?.message ?? e} — falling back to a direct fetch`);
+    if (!warned || !(e instanceof ArdiaError) || e.reason === 'failed') console.warn(`[extract] Ardia could not load ${openUrl}: ${e?.message ?? e} — falling back to a direct fetch`);
     warned = true;
+    if (via && !via.rawUrl) throw new ReaderError('fetch_failed', `${via.source} needs the browser`);
     done = clock();
-    const page: FetchedPage = await fetchPage(target);
+    const page: FetchedPage = await fetchPage(via?.rawUrl ?? target);
     done('fetch');
-    finalUrl = page.url;
-    article = extractArticle(page.html, finalUrl);
-    source = 'static';
+    browser = false;
     theme = null;
     themeSource = 'fallback';
     tKey = null;
+    if (via) {
+      const at = parseWayback(page.url);
+      if (!at) throw new ReaderError('not_article', 'The archive did not return a capture');
+      ({ article, snap } = extractArchived(page.html, waybackSnapshot(at.original, at.ts), target, page.url));
+    } else {
+      finalUrl = page.url;
+      article = extractArticle(page.html, finalUrl);
+    }
   }
 
   const found = article as ExtractedArticle | null;
@@ -146,8 +202,112 @@ async function run(target: URL): Promise<{ doc: ReaderDocument; meta: ExtractMet
     if (themeCache.size > 500) themeCache.clear();
     themeCache.set(tKey as string, { theme: measured, expires: Date.now() + THEME_TTL_MS });
   }
-  const doc = toDocument(finalUrl, found, measured ?? fallbackTheme(found.themeColor));
-  return { doc, meta: { cache: 'miss', source, theme: themeSource, timings } };
+  const used = snap as Snapshot | undefined;
+  // An archived page keeps the address the reader asked for. The site's own theme-color still counts on a
+  // Wayback copy (it is the original markup); archive.today's page has none of the original <head>.
+  const doc = toDocument(used ? target.href : finalUrl, found, measured ?? fallbackTheme(found.themeColor));
+  const via2 = browser ? 'ardia' : 'static';
+  if (used) {
+    doc.archived = { source: used.source, snapshotUrl: used.snapshotUrl };
+    if (used.capturedAt) doc.archived.capturedAt = used.capturedAt;
+  }
+  return { doc, meta: { cache: 'miss', source: used ? `${used.source}+${via2}` : via2, theme: themeSource, timings } };
+}
+
+/* ───────────────────────── archived copies ───────────────────────── */
+
+const ARCHIVE_BUDGET_MS = 45_000;
+const NO_ARCHIVE_TTL_MS = 10 * 60_000;
+const noArchive = new Map<string, number>();
+
+/** Failures of the live page that an archived copy can make up for. */
+export function archivable(e: unknown): 'gone' | 'empty' | null {
+  if (!(e instanceof ReaderError)) return null;
+  if (e.code === 'not_article') return 'empty';
+  if (e.code === 'fetch_failed' || e.code === 'timeout') return 'gone';
+  if (e.code === 'upstream_error') {
+    const status = Number(/HTTP (\d{3})/.exec(e.message)?.[1]);
+    if (status === 404 || status === 410 || status === 451 || status >= 500) return 'gone';
+  }
+  return null;
+}
+
+/** For archive.today copies: the original site's look, measured on a Wayback capture of the same address. */
+async function themeFromWayback(wb: Snapshot, article: ExtractedArticle): Promise<Theme | null> {
+  try {
+    return await withPage({ url: wb.openUrl }, async (s) => {
+      await s.page.evaluate(stripChromeExpression('wayback')).catch(() => 0);
+      const url = await s.page.url();
+      const at = typeof url === 'string' ? parseWayback(url) : null;
+      if (!at) return null;
+      const snap = waybackSnapshot(at.original, at.ts);
+      const proxy = assetRewriter(waybackOrigin());
+      return measureTheme(s, themeProbes(article.blocks, article.title), url, (abs) => proxy(archivedAssetUrl(abs, snap)));
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function fromArchives(target: URL, why: 'gone' | 'empty', timings: Record<string, number>): Promise<Result | null> {
+  const key = cacheKey(target);
+  if ((noArchive.get(key) ?? 0) > Date.now()) return null;
+  const t0 = performance.now();
+  const deadline = Date.now() + ARCHIVE_BUDGET_MS;
+  const tried = new Set<string>();
+  const attempt = async (snap: Snapshot): Promise<Result | null> => {
+    if (Date.now() > deadline || tried.has(snap.openUrl)) return null;
+    tried.add(snap.openUrl);
+    try {
+      return await load(target, timings, snap);
+    } catch (e: any) {
+      if (!(e instanceof ReaderError) || e.code === 'blocked_host') console.warn(`[extract] ${snap.source} copy of ${target.href} failed: ${e?.message ?? e}`);
+      return null;
+    }
+  };
+  const finish = (r: Result | null) => {
+    timings.archive = Math.round(performance.now() - t0);
+    if (!r) {
+      if (noArchive.size > 500) noArchive.clear();
+      noArchive.set(key, Date.now() + NO_ARCHIVE_TTL_MS);
+    }
+    return r;
+  };
+
+  // 1. Wayback Machine: the latest good capture, then earlier ones whose content differs (the latest capture of a
+  //    removed page is often the removal notice itself).
+  const closest = await waybackClosest(target.href).catch((e) => (console.warn(`[extract] Wayback lookup failed: ${e?.message ?? e}`), null));
+  let r = closest ? await attempt(closest) : null;
+  if (r) return finish(r);
+  const older = Date.now() < deadline ? await waybackHistory(target.href, why === 'gone' ? 3 : 2).catch(() => [] as Snapshot[]) : [];
+  for (const snap of older.filter((o) => o.ts !== closest?.ts).slice(0, why === 'gone' ? 2 : 1)) {
+    if ((r = await attempt(snap))) return finish(r);
+  }
+  // A page that merely has no article on it is not worth a second archive.
+  if (why !== 'gone') return finish(null);
+
+  // 2. archive.today, in the browser. Its styling is its own, so the look comes from Wayback or the defaults.
+  r = await attempt(archiveTodayLookup(target.href));
+  if (r) {
+    const wb = closest ?? older[0];
+    const theme = wb && Date.now() < deadline ? await themeFromWayback(wb, { title: r.doc.title, blocks: r.doc.blocks, textChars: 0 }) : null;
+    r.doc.theme = theme ?? fallbackTheme();
+    r.meta.theme = theme ? 'measured' : 'fallback';
+  }
+  return finish(r);
+}
+
+async function run(target: URL): Promise<Result> {
+  const timings: Record<string, number> = {};
+  try {
+    return await load(target, timings);
+  } catch (e) {
+    const why = archivable(e);
+    if (!why) throw e;
+    const archived = await fromArchives(target, why, timings).catch((ae) => (console.warn(`[extract] archive fallback failed: ${ae?.message ?? ae}`), null));
+    if (archived) return archived;
+    throw e;
+  }
 }
 
 export async function extract(rawUrl: string, opts: { fresh?: boolean } = {}): Promise<{ doc: ReaderDocument; meta: ExtractMeta }> {
@@ -157,6 +317,7 @@ export async function extract(rawUrl: string, opts: { fresh?: boolean } = {}): P
 
   if (opts.fresh) {
     docCache.delete(key);
+    noArchive.delete(key);
     for (const k of themeCache.keys()) if (k.startsWith(`${target.origin}#`)) themeCache.delete(k);
   }
   const hit = docCache.get(key);

@@ -129,6 +129,18 @@ export interface ReaderDocument {
   lang?: string;
   dir?: 'ltr' | 'rtl';
   theme: Theme;
+  /**
+   * Set when the live page was gone and this is an archived copy. `url` is still the original address;
+   * links point at their original targets, images/fonts/media at the archived copies. The theme is the
+   * original site's (or the default), never the archive's.
+   */
+  archived?: {
+    source: 'wayback' | 'archive.today';
+    /** When the copy was captured, ISO 8601. */
+    capturedAt?: string;
+    /** The archived page, for "view the copy" links. */
+    snapshotUrl: string;
+  };
   /** In reading order. The title is NOT repeated as a block. */
   blocks: Block[];
 }

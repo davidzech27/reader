@@ -12,7 +12,12 @@ import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { blockSpeechText, isTextBlock, tokenize } from '../../shared/contracts.ts';
 import type { Block, ReaderDocument } from '../../shared/contracts.ts';
+import {
+  archivedAssetUrl, archiveTodayContent, parseWayback, timestampToIso, unwrapArchiveUrl, waybackSnapshot,
+} from './archive.ts';
 import { extractArticle, htmlToBlocks, parseSrcset } from './blocks.ts';
+import { ReaderError } from './net.ts';
+import { archivable, extractArchived } from './pipeline.ts';
 import { isBlockedIp } from './net.ts';
 import { parseFontFaces, schemeFor } from './theme.ts';
 
@@ -165,6 +170,154 @@ function unit(): void {
   }
 }
 
+
+/* ───────────────────────── Wayback stand-in ───────────────────────── */
+
+const WB = 'https://web.archive.org';
+const TS = '20240312101500';
+
+/**
+ * Rewrites a page the way the Wayback Machine replays it (modelled on its documented behaviour, not captured
+ * from it): src/href/srcset/poster become /web/<ts><modifier>/<absolute original>, its scripts and stylesheet
+ * are added to <head>, and — unless `frame` (the if_ form) — its toolbar is inserted at the top of <body>.
+ * Lazy-loading data-* attributes are left alone, as on the real thing.
+ */
+function wrapWayback(html: string, original: string, ts: string, o: { frame?: boolean; prefix?: string; local?: boolean } = {}): string {
+  const prefix = o.prefix ?? '';
+  // `local`: keep the archive's scripts on the page's own host, so a browser test makes no outside requests.
+  const [inc, stat] = o.local ? ['/_static/js/includes', '/_static'] : ['//archive.org/includes', 'https://web-static.archive.org/_static'];
+  const MODS: Record<string, string> = { img: 'im_', source: 'im_', video: 'im_', audio: 'im_', link: 'cs_', script: 'js_', iframe: 'if_', a: '', base: '' };
+  const baseHref = /<base\b[^>]*\bhref=["']?([^"'\s>]+)/i.exec(html)?.[1];
+  const base = baseHref ? new URL(baseHref, original).href : original;
+  const wrap = (raw: string, mod: string) => {
+    if (!raw.trim() || /^(data:|#|mailto:|javascript:|about:|blob:)/i.test(raw.trim())) return raw;
+    try { return `${prefix}/web/${ts}${mod}/${new URL(raw.trim(), mod === '' && /^<base/i.test(tagNow) ? original : base).href}`; } catch { return raw; }
+  };
+  let tagNow = '';
+  let out = html.replace(/<(img|source|video|audio|link|script|iframe|a|base)\b[^>]*>/gi, (tag, name: string) => {
+    const mod = MODS[name.toLowerCase()];
+    tagNow = tag;
+    return tag.replace(/(?<![-\w])(src|href|poster|srcset)=("[^"]*"|'[^']*'|[^\s>]+)/gi, (_m, attr: string, val: string) => {
+      const v = /^["']/.test(val) ? val.slice(1, -1) : val;
+      if (attr.toLowerCase() !== 'srcset') return `${attr}="${wrap(v, mod)}"`;
+      return `${attr}="${v.split(',').map((c) => c.trim().replace(/^\S+/, (u) => wrap(u, mod))).join(', ')}"`;
+    });
+  });
+  const head = `<script src="${inc}/athena.js" type="text/javascript"></script>
+<script type="text/javascript">window.addEventListener('DOMContentLoaded',function(){try{var v=archive_analytics.values;v.service='wb';}catch(e){}});</script>
+<script type="text/javascript" src="${stat}/js/bundle-playback.js?v=1" charset="utf-8"></script>
+<script type="text/javascript" src="${stat}/js/wombat.js?v=1" charset="utf-8"></script>
+<script>window.RufflePlayer=window.RufflePlayer||{};</script>
+<script type="text/javascript">window.__wm=window.__wm||{init(){},wombat(){},rw(){},bt(){}};__wm.init("https://web.archive.org/web");__wm.wombat("${original}","${ts}","https://web.archive.org/","web","https://web-static.archive.org/_static/","1");</script>
+<link rel="stylesheet" type="text/css" href="${prefix}/_static/css/banner-styles.css?v=1" />
+<link rel="stylesheet" type="text/css" href="${prefix}/_static/css/iconochive.css?v=1" />
+<!-- End Wayback Rewrite JS Include -->
+`;
+  const toolbar = `<!-- BEGIN WAYBACK TOOLBAR INSERT -->
+<script>__wm.rw(0);</script>
+<div id="wm-ipp-base" lang="en" style="display:block;direction:ltr;"><div id="wm-ipp"><div id="donato"><p>Please donate to the Internet Archive. We ask only once a year, and we need your help to keep the Wayback Machine online for the many people who rely on it every single day of the week.</p></div>
+<div id="wm-ipp-inside"><a href="/web/" title="Wayback Machine home page">The Wayback Machine</a> <a href="/web/20240101000000*/${original}"><strong>731 captures</strong></a> <span>12 Mar 2024 - 9 Nov 2026</span></div></div></div><div id="wm-ipp-print">The Wayback Machine - ${WB}/web/${ts}/${original}</div>
+<script type="text/javascript">__wm.bt(700,27,25,2,"web","${original}","${ts}",1996,"https://web-static.archive.org/_static/",["https://web-static.archive.org/_static/css/banner-styles.css?v=1"], false);__wm.rw(1);</script>
+<!-- END WAYBACK TOOLBAR INSERT -->
+`;
+  out = out.replace(/<head\b[^>]*>/i, (m) => m + head);
+  if (!o.frame) out = out.replace(/<body\b[^>]*>/i, (m) => m + toolbar);
+  return out + `\n<!--\n     FILE ARCHIVED ON 10:15:00 Mar 12, 2024 AND RETRIEVED FROM THE\n     INTERNET ARCHIVE ON 08:00:00 Dec 14, 2026.\n-->`;
+}
+
+/** What plain extraction produced, with every proxied asset moved to its archived copy. */
+function expectArchived(value: unknown, ts: string, wb = WB): unknown {
+  return JSON.parse(JSON.stringify(value).replace(/\/api\/asset\?url=([^&"\s,]+)&ref=[^"\s,\\]+/g, (_m, u: string) =>
+    `/api/asset?url=${encodeURIComponent(`${wb}/web/${ts}im_/${decodeURIComponent(u)}`)}&ref=${encodeURIComponent(wb)}`));
+}
+
+/** A page in archive.today's shape (synthetic: the real service cannot be reached from the test machine). */
+function archiveTodayPage(archive: string, site = 'https://example.com'): string {
+  const body = readFileSync(join(FIXTURES, 'themed.html'), 'utf8').replace(/^[\s\S]*<body>/, '').replace(/<\/body>[\s\S]*$/, '')
+    .replace(/href="\/(\w+)"/g, `href="${archive}/o/AbC12/${site}/$1"`);
+  return `<!doctype html><html lang="en"><head><title>Night Watch</title><style>body{font-family:Arial;background:#EEE;color:#333}a{color:#1D2D40}</style></head><body><center>
+<div id="HEADER" style="background:#fff;font-family:Arial"><form><input name="q" value="${site}/posts/keeper"></form>
+<table><tr><td>archive.today webpage capture</td><td>Saved from <a href="${site}/posts/keeper">example.com</a></td><td><time itemprop="pubdate" datetime="2024-03-12T10:15:00Z">12 Mar 2024 10:15:00 UTC</time></td></tr>
+<tr><td>All snapshots from host example.com</td><td><a href="/AbC12/share">share</a> <a href="/AbC12/abuse">report bug or abuse</a> Buy me a coffee</td></tr></table></div>
+<div id="CONTENT" style="width:1028px"><div class="html1" style="width:1024px"><div class="body" style="background-color:rgb(16,20,24);color:rgb(230,225,215);font-family:'Times New Roman'">${body}</div></div></div>
+<div id="FOOTER">archive.today</div></center></body></html>`;
+}
+
+function archiveUnit(): void {
+  console.log('archived copies: URLs');
+  {
+    eq('wayback URL taken apart', parseWayback(`${WB}/web/${TS}if_/https://example.com/a?b=1#c`), { ts: TS, mod: 'if_', original: 'https://example.com/a?b=1#c' });
+    eq('scheme-less and collapsed originals repaired', [parseWayback(`${WB}/web/2016/example.com/a`)?.original, parseWayback(`http://web.archive.org/web/${TS}/http:/example.com/a`)?.original], ['http://example.com/a', 'http://example.com/a']);
+    eq('archive path resolved against the original site is still recognised', parseWayback(`https://example.com/web/${TS}im_/https://cdn.example.com/a.png`), { ts: TS, mod: 'im_', original: 'https://cdn.example.com/a.png' });
+    eq('ordinary URLs are not archive URLs', [parseWayback('https://example.com/web/2016/about'), parseWayback('https://example.com/web/design/http://x.test/'), parseWayback(`${WB}/details/foo`)], [null, null, null]);
+    eq('links unwrapped to the original', [
+      unwrapArchiveUrl(`${WB}/web/${TS}/https://example.com/next?page=2`),
+      unwrapArchiveUrl(`https://example.com/web/${TS}/https://other.example/x`),
+      unwrapArchiveUrl('https://archive.ph/o/AbC12/https://example.com/next?page=2'),
+      unwrapArchiveUrl('https://example.com/plain'),
+      unwrapArchiveUrl('mailto:a@example.com'),
+    ], ['https://example.com/next?page=2', 'https://other.example/x', 'https://example.com/next?page=2', 'https://example.com/plain', 'mailto:a@example.com']);
+    const snap = waybackSnapshot('https://example.com/post', TS);
+    eq('snapshot URL forms (if_ to open, id_ raw, plain link)', [snap.openUrl, snap.rawUrl, snap.snapshotUrl, snap.capturedAt], [
+      `${WB}/web/${TS}if_/https://example.com/post`, `${WB}/web/${TS}id_/https://example.com/post`, `${WB}/web/${TS}/https://example.com/post`, '2024-03-12T10:15:00.000Z',
+    ]);
+    eq('assets always come from the archive', [
+      archivedAssetUrl('https://example.com/a.png', snap),
+      archivedAssetUrl(`${WB}/web/20230101000000im_/https://example.com/a.png`, snap),
+      archivedAssetUrl(`https://example.com/web/20230101000000cs_/https://example.com/f.woff2`, snap),
+      archivedAssetUrl(`${WB}/web/${TS}/https://example.com/a.png`, snap),
+      archivedAssetUrl('data:image/png;base64,AAAA', snap),
+    ], [
+      `${WB}/web/${TS}im_/https://example.com/a.png`, `${WB}/web/20230101000000im_/https://example.com/a.png`,
+      `${WB}/web/20230101000000cs_/https://example.com/f.woff2`, `${WB}/web/${TS}im_/https://example.com/a.png`, 'data:image/png;base64,AAAA',
+    ]);
+    eq('partial timestamps', [timestampToIso('2016'), timestampToIso('20160111110916')], ['2016-01-01T00:00:00.000Z', '2016-01-11T11:09:16.000Z']);
+    eq('which live failures send us to the archives', [
+      archivable(new ReaderError('upstream_error', 'x.test responded with HTTP 404')), archivable(new ReaderError('upstream_error', 'x.test responded with HTTP 410')),
+      archivable(new ReaderError('upstream_error', 'x.test responded with HTTP 503')), archivable(new ReaderError('upstream_error', 'x.test responded with HTTP 403')),
+      archivable(new ReaderError('fetch_failed', 'dns')), archivable(new ReaderError('not_article', 'x')), archivable(new ReaderError('blocked_host', 'x')), archivable(new Error('x')),
+    ], ['gone', 'gone', 'gone', null, 'gone', 'empty', null, null]);
+  }
+
+  console.log('archived copies: a Wayback replay extracts exactly like the page it wraps');
+  for (const name of ['article.html', 'embeds.html', 'lazy.html', 'brlayout.html', 'themed.html']) {
+    const html = readFileSync(join(FIXTURES, name), 'utf8');
+    const plain = extractArticle(html, PAGE)!;
+    const want = expectArchived(plain, TS);
+    for (const [label, o] of [['toolbar form', {}], ['if_ form', { frame: true }], ['if_ form, absolute archive URLs', { frame: true, prefix: WB }]] as const) {
+      const wrapped = wrapWayback(html, PAGE, TS, o);
+      const got = extractArchived(wrapped, waybackSnapshot(PAGE, TS), new URL(PAGE), `${WB}/web/${TS}if_/${PAGE}`).article;
+      eq(`${name} · ${label}`, got, want);
+      const all = JSON.stringify(got);
+      check(`${name} · ${label}: nothing of the archive in the text or links`, !/Wayback|captures|donate|Internet Archive/i.test(all) && !/"href":"[^"]*archive\.org/.test(all), all.match(/.{0,60}(Wayback|captures|donate|archive\.org).{0,60}/i)?.[0]);
+    }
+    // id_ form: the original bytes, resolved against the original address.
+    eq(`${name} · id_ form (raw bytes)`, extractArchived(html, waybackSnapshot(PAGE, TS), new URL(PAGE), `${WB}/web/${TS}id_/${PAGE}`).article, want);
+  }
+  {
+    const html = readFileSync(join(FIXTURES, 'article.html'), 'utf8');
+    const a = extractArchived(wrapWayback(html, PAGE, TS), waybackSnapshot(PAGE, TS), new URL(PAGE), '').article!;
+    const img = a.blocks.find((b) => b.kind === 'image') as any;
+    check('images load from the capture, with the archive as Referer', assetOf(img.src)?.startsWith(`${WB}/web/${TS}im_/https://`) && img.src.endsWith(`&ref=${encodeURIComponent(WB)}`), img.src);
+    eq('links are the original addresses', (a.blocks[0] as any).inlines.find((i: any) => i.href)?.href, 'https://example.com/archive/tins?x=1#top');
+  }
+
+  console.log('archived copies: archive.today (synthetic page in its documented shape)');
+  {
+    const page = archiveTodayPage('https://archive.ph');
+    const inner = archiveTodayContent(page)!;
+    eq('capture time read from the header', inner.capturedAt, '2024-03-12T10:15:00.000Z');
+    const snap = { source: 'archive.today' as const, original: PAGE, openUrl: `https://archive.ph/newest/${PAGE}`, snapshotUrl: `https://archive.ph/newest/${PAGE}` };
+    const r = extractArchived(page, snap, new URL(PAGE), 'https://archive.ph/AbC12');
+    const all = JSON.stringify(r.article);
+    eq('title + blocks from the snapshot container only', [r.article?.title, kinds(r.article?.blocks ?? [])], ['Night Watch', 'paragraph heading paragraph paragraph']);
+    check('nothing of the wrapper extracted', !/archive\.today|Saved from|snapshots|coffee|abuse/i.test(all), all.slice(0, 300));
+    eq('outbound links unwrapped', (r.article!.blocks[0] as any).inlines.filter((i: any) => i.href).map((i: any) => i.href), ['https://example.com/a', 'https://example.com/b']);
+    eq('snapshot link is the resolved snapshot', [r.snap.snapshotUrl, r.snap.capturedAt], ['https://archive.ph/AbC12', '2024-03-12T10:15:00.000Z']);
+    eq('a challenge page is not a snapshot', archiveTodayContent('<html><body><h1>One more step</h1><div class="g-recaptcha"></div></body></html>'), null);
+  }
+}
+
 /* ───────────────────────── e2e ───────────────────────── */
 
 const MIME: Record<string, string> = {
@@ -172,12 +325,63 @@ const MIME: Record<string, string> = {
   '.woff2': 'application/octet-stream', // deliberately generic, like many CDNs
 };
 
+
+const TS1 = '20240312101501';
+/** Stylesheet the stand-in archive adds to every replay: as hostile to measurement as it could possibly be. */
+const ARCHIVE_CSS = `html, body, body * { background: #ff00ff !important; color: #00ff00 !important; font-family: "Archive Sans", Arial !important; letter-spacing: 3px !important; }
+a { color: #0000ee !important; }
+@font-face { font-family: "Archive Sans"; src: url(/_static/fonts/archive-sans.woff2) format("woff2"); }`;
+
+/**
+ * The fixture server as the archives. Live pages under /gone/ are 404; their copies are:
+ *   /wayback/available           closest capture at TS (redirects to the "actual" capture TS1), except /gone/today/ and /gone/never
+ *   /web/<ts>if_/<url>           replayed page (under /gone/hostile/ with the toolbar left in, the worst case)
+ *   /web/<ts>id_/<url>           original bytes;  cs_ = stylesheet with url()s rewritten;  im_ etc = the file
+ *   /newest/<url>                archive.today: /gone/today/* redirects to the snapshot /AbC12, anything else is 404
+ */
+function archiveRoutes(rawPath: string, url: URL, res: import('node:http').ServerResponse, origin: string): boolean {
+  const send = (status: number, type: string, body: string | Buffer, headers: Record<string, string> = {}) => (res.writeHead(status, { 'content-type': type, ...headers }).end(body), true);
+  if (url.pathname.startsWith('/gone/')) return send(404, 'text/html', '<h1>Not Found</h1><p>The page you are looking for has been removed.</p>');
+  if (url.pathname === '/wayback/available') {
+    const u = url.searchParams.get('url') ?? '';
+    const has = /\/gone\/(?!today\/|never)/.test(u);
+    return send(200, 'application/json', JSON.stringify(has
+      ? { url: u, archived_snapshots: { closest: { status: '200', available: true, url: `http://web.archive.org/web/${TS}/${u}`, timestamp: TS } } }
+      : { url: u, archived_snapshots: {} }));
+  }
+  if (url.pathname === '/cdx/search/cdx') return send(200, 'application/json', '[["timestamp","original"]]');
+  if (url.pathname === '/_static/css/banner-styles.css') return send(200, 'text/css', ARCHIVE_CSS);
+  if (url.pathname.startsWith('/_static/')) return send(404, 'text/plain', '');
+  if (url.pathname.startsWith('/newest/')) {
+    return /\/gone\/today\//.test(rawPath) ? send(302, 'text/plain', '', { location: '/AbC12' }) : send(404, 'text/html', '<h1>No results</h1>');
+  }
+  if (url.pathname === '/AbC12') return send(200, 'text/html; charset=utf-8', archiveTodayPage(origin, `${origin}/gone/today`));
+  const m = /^\/web\/(\d{14})([a-z]{2}_)?\/(https?:\/\/.+)$/.exec(rawPath);
+  if (!m) return false;
+  const [, ts, mod = '', orig] = m;
+  if (ts === TS) return send(302, 'text/plain', '', { location: `/web/${TS1}${mod}/${orig}` });
+  const o = new URL(orig);
+  const rel = o.pathname.replace(/^\/gone\/(hostile\/|today\/)?/, '');
+  let file: Buffer;
+  try { file = readFileSync(join(FIXTURES, normalize(rel))); } catch { return send(404, 'text/html', '<h1>Wayback Machine has not archived that URL.</h1>'); }
+  if (mod === 'id_') return send(200, MIME[extname(rel)] ?? 'application/octet-stream', file);
+  if (extname(rel) === '.html') {
+    return send(200, 'text/html; charset=utf-8', wrapWayback(file.toString('utf8'), orig, ts, { frame: mod === 'if_' && !o.pathname.includes('/hostile/'), local: true }));
+  }
+  if (mod === 'cs_') {
+    return send(200, 'text/css', file.toString('utf8').replace(/url\(\s*(["']?)([^"')]+)\1\s*\)/g, (_m, _q, u: string) => `url(/web/${ts}im_/${new URL(u, orig).href})`));
+  }
+  return send(200, MIME[extname(rel)] ?? 'application/octet-stream', file);
+}
+
 async function e2e(): Promise<void> {
   const seen: string[] = [];
   let upgrades = 0;
+  let origin = '';
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
     seen.push(`${req.method} ${url.pathname}`);
+    if (archiveRoutes(req.url ?? '/', url, res, origin)) return;
     if (url.pathname === '/to-metadata') return void res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data/' }).end();
     if (url.pathname === '/to-article') return void res.writeHead(301, { location: '/article.html' }).end();
     if (url.pathname === '/referer.png') {
@@ -208,7 +412,11 @@ async function e2e(): Promise<void> {
     socket.destroy();
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  // The archives are played by the fixture server too: nothing in this run leaves the machine.
+  process.env.WAYBACK_BASE = origin;
+  process.env.WAYBACK_AVAILABILITY_URL = `${origin}/wayback/available`;
+  process.env.ARCHIVE_TODAY_BASE = origin;
 
   const { app } = await import('../index.ts');
   const { closeBrowser } = await import('./browser.ts');
@@ -301,11 +509,47 @@ async function e2e(): Promise<void> {
       await hot.body?.cancel();
     }
 
+
+    console.log('e2e: archived copies (the fixture server plays the archives)');
+    {
+      check('the archives were not consulted for pages that loaded', !seen.some((x) => /wayback|\/web\/|newest|cdx/.test(x)), seen.filter((x) => /wayback|\/web\/|newest|cdx/.test(x)));
+      const live = (await (await api('/api/extract', `${origin}/themed.html`)).json()) as ReaderDocument;
+      const strip = (t: any) => ({ ...t, fontFaces: t.fontFaces.map((f: any) => ({ ...f, src: '' })) });
+      for (const [label, path] of [['if_ replay', '/gone/themed.html'], ['replay with the toolbar and a hostile archive stylesheet left in', '/gone/hostile/themed.html']] as const) {
+        const page = `${origin}${path}`;
+        const r = await api('/api/extract', page);
+        const doc = (await r.json()) as ReaderDocument;
+        eq(`${label}: 200 / wayback+ardia / measured`, [r.status, r.headers.get('x-reader-source'), r.headers.get('x-reader-theme')], [200, 'wayback+ardia', 'measured']);
+        eq(`${label}: keeps the original address, says it is archived`, [doc.url, doc.archived], [page, { source: 'wayback', snapshotUrl: `${origin}/web/${TS1}/${page}`, capturedAt: '2024-03-12T10:15:01.000Z' }]);
+        eq(`${label}: theme is the site's own, identical to the live page`, strip(doc.theme), strip(live.theme));
+        eq(`${label}: fonts come from the capture`, doc.theme.fontFaces.map((f) => assetOf(f.src)), [`${origin}/web/${TS1}im_/${origin}${dirname(path)}/fonts/serif.woff2`, `${origin}/web/${TS1}im_/${origin}${dirname(path)}/fonts/display.woff2?v=3`]);
+        eq(`${label}: same text as the live page`, doc.blocks.map(text), live.blocks.map(text));
+        eq(`${label}: links are original addresses`, (doc.blocks[0] as any).inlines.filter((i: any) => i.href).map((i: any) => i.href), [`${origin}/a`, `${origin}/b`]);
+        check(`${label}: nothing of the archive in the document`, !/Wayback|captures|donate|Archive Sans|ff00ff|00ff00/i.test(JSON.stringify(doc)));
+        const font = await app.request(doc.theme.fontFaces[0].src);
+        eq(`${label}: archived font loads through /api/asset`, [font.status, (await font.text()).slice(0, 4)], [200, 'wOF2']);
+      }
+
+      const today = `${origin}/gone/today/themed.html`;
+      const r = await api('/api/extract', today);
+      const doc = (await r.json()) as ReaderDocument;
+      eq('archive.today: 200 / archive.today+ardia / default theme', [r.status, r.headers.get('x-reader-source'), r.headers.get('x-reader-theme')], [200, 'archive.today+ardia', 'fallback']);
+      eq('archive.today: original address + snapshot link', [doc.url, doc.archived], [today, { source: 'archive.today', snapshotUrl: `${origin}/AbC12`, capturedAt: '2024-03-12T10:15:00.000Z' }]);
+      eq('archive.today: never its colours or fonts', [doc.theme.background, doc.theme.text, doc.theme.link, doc.theme.bodyFont.family], ['#fbfaf7', '#1c1b19', '#1a56c4', 'Georgia, "Iowan Old Style", "Times New Roman", serif']);
+      eq('archive.today: snapshot text only, links unwrapped', [doc.title, doc.blocks.map(text), (doc.blocks[0] as any).inlines.filter((i: any) => i.href).map((i: any) => i.href)], ['Night Watch', live.blocks.map(text), [`${origin}/gone/today/a`, `${origin}/gone/today/b`]]);
+
+      seen.length = 0;
+      eq('gone and never archived -> the original error', await errCode(await api('/api/extract', `${origin}/gone/never.html`)), [502, 'upstream_error']);
+      const lookups = seen.filter((x) => /wayback|newest|cdx/.test(x)).length;
+      eq('…and the archives are not asked again for a while', [await errCode(await api('/api/extract', `${origin}/gone/never.html`)), seen.filter((x) => /wayback|newest|cdx/.test(x)).length], [[502, 'upstream_error'], lookups]);
+    }
+
     console.log('e2e: not an article');
     eq('non-HTML -> not_article', await errCode(await api('/api/extract', `${origin}/img/pixel.png`)), [422, 'not_article']);
     eq('upstream 404 -> upstream_error', await errCode(await api('/api/extract', `${origin}/missing.html`)), [502, 'upstream_error']);
   } finally {
     delete process.env.ALLOW_LOCAL;
+    for (const k of ['WAYBACK_BASE', 'WAYBACK_AVAILABILITY_URL', 'ARCHIVE_TODAY_BASE']) delete process.env[k];
     await closeBrowser();
     server.close();
     server.closeAllConnections();
@@ -313,6 +557,7 @@ async function e2e(): Promise<void> {
 }
 
 unit();
+archiveUnit();
 if (process.argv.includes('--e2e')) await e2e();
 console.log(`\n${passed} passed, ${failures.length} failed`);
 if (failures.length) process.exit(1);

@@ -305,6 +305,11 @@ export function renderArticle(doc: ReaderDocument, words: Word[], listenMinutes:
   const site = doc.siteName || host;
   if (site) head.appendChild(h('div', { class: 'rd-site' }, site));
   head.appendChild(h('h1', { class: 'rd-title' }, doc.title));
+  if (doc.archived && /^https?:\/\//i.test(doc.archived.snapshotUrl)) {
+    // The live page is gone: say plainly that this is a copy, and when it was taken.
+    const when = formatDate(doc.archived.capturedAt, doc.lang);
+    head.appendChild(h('a', { class: 'rd-archived', href: doc.archived.snapshotUrl, target: '_blank', rel: 'noopener noreferrer' }, when ? `Archived copy · ${when}` : 'Archived copy'));
+  }
   const meta: string[] = [];
   if (doc.byline) meta.push(doc.byline.replace(/^by\s+/i, ''));
   const date = formatDate(doc.publishedAt, doc.lang);

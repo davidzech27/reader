@@ -85,6 +85,14 @@
   font: 400 0.8125rem/1.45 var(--rd-font-ui);
   color: var(--rd-muted);
 }
+/* Shown when the document is an archived copy of a page that is gone. Stays visible in minimal mode. */
+.rd-archived {
+  display: block; width: fit-content;
+  margin-top: 0.9rem;
+  font: 400 0.8125rem/1.45 var(--rd-font-ui);
+  color: var(--rd-muted);
+  text-decoration: underline; text-decoration-color: var(--rd-hairline); text-underline-offset: 0.2em;
+}
 .rd-listen { font-variant-numeric: tabular-nums; }
 .rd-listen::before {
   content: ""; display: inline-block; width: 0.5em; height: 0.5em; margin-right: 0.5em;

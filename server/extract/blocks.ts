@@ -15,6 +15,8 @@ export interface ConvertOptions {
   baseUrl: string;
   /** Rewrites an absolute image/media URL so it goes through /api/asset. Default: identity. */
   asset?: (absoluteUrl: string) => string;
+  /** Rewrites an absolute link / iframe URL (archived pages: back to the original address). Default: identity. */
+  link?: (absoluteUrl: string) => string;
 }
 
 /** Builds the /api/asset rewriter for a page. PUBLIC_BASE_URL (optional) makes the URLs absolute. */
@@ -196,15 +198,18 @@ class Converter {
   private listDepth = -1;
   private base: string;
   private asset: (abs: string) => string;
+  private link: (abs: string) => string;
 
   constructor(opts: ConvertOptions) {
     this.base = opts.baseUrl;
     this.asset = opts.asset ?? ((u) => u);
+    const link = opts.link;
+    this.link = link ? (u) => (/^https?:/i.test(u) ? link(u) : u) : (u) => u;
   }
 
   /** All inline content under `el`, flattened (used for captions). */
   inlinesOf(el: El): Inline[] {
-    const sub = new Converter({ baseUrl: this.base, asset: this.asset });
+    const sub = new Converter({ baseUrl: this.base, asset: this.asset, link: this.link });
     sub.children(el, [], undefined);
     sub.flush();
     const out: Inline[] = [];
@@ -314,8 +319,8 @@ class Converter {
       case 'audio':
         return this.embed(node, tag);
       case 'a': {
-        const h = resolveUrl(attr(node, 'href'), this.base, /^(https?|mailto):$/) ?? href;
-        return this.children(node, marks, h);
+        const r = resolveUrl(attr(node, 'href'), this.base, /^(https?|mailto):$/);
+        return this.children(node, marks, r ? this.link(r) : href);
       }
     }
     if (tag === 'div' && /\bwp-caption\b/.test(attr(node, 'class'))) {
@@ -426,7 +431,8 @@ class Converter {
       const out = INLINE[t];
       if (out === 'br') return '<br>';
       if (out === 'a') {
-        const h = resolveUrl(attr(n, 'href'), this.base, /^(https?|mailto):$/);
+        const r = resolveUrl(attr(n, 'href'), this.base, /^(https?|mailto):$/);
+        const h = r && this.link(r);
         return h ? `<a href="${escapeHtml(h)}">${inner()}</a>` : inner();
       }
       if (out) return `<${out}>${inner()}</${out}>`;
@@ -516,7 +522,8 @@ class Converter {
     const block: Partial<EmbedBlock> & { kind: 'embed' } = { kind: 'embed' };
     if (tag === 'iframe') {
       const raw = attr(el, 'src') || attr(el, 'data-src') || attr(el, 'data-lazy-src');
-      const abs = resolveUrl(raw, this.base);
+      const res = resolveUrl(raw, this.base);
+      const abs = res && this.link(res); // an archived embed frame cannot play: point at the original player
       if (!abs || AD_IFRAME.test(abs)) return;
       block.embedType = 'iframe';
       block.src = abs; // original URL; the view renders it sandboxed
@@ -631,13 +638,26 @@ function isoDate(value: string | null | undefined): string | undefined {
 
 const normTitle = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
-export function extractArticle(html: string, pageUrl: string): ExtractedArticle | null {
+export interface ExtractOptions {
+  /** Replaces the default /api/asset rewriter (archived pages point assets at the archived copies). */
+  asset?: (absoluteUrl: string) => string;
+  /** Rewrites link, iframe and <base> URLs (archived pages: back to the original address). */
+  link?: (absoluteUrl: string) => string;
+  /** Runs on the parsed document before anything else (archived pages: remove the archive's own chrome). */
+  prepare?: (document: El) => void;
+  /** Address whose host names the page when it has no title (default: pageUrl). */
+  hostUrl?: string;
+}
+
+export function extractArticle(html: string, pageUrl: string, opts: ExtractOptions = {}): ExtractedArticle | null {
   const { document } = parseHTML(html);
   if (!document?.documentElement) return null;
+  opts.prepare?.(document);
 
   let baseUrl = pageUrl;
   const baseHref = document.querySelector('base[href]')?.getAttribute('href');
   if (baseHref) baseUrl = resolveUrl(baseHref, pageUrl) ?? pageUrl;
+  if (opts.link && /^https?:/i.test(baseUrl)) baseUrl = opts.link(baseUrl);
 
   const meta = (sel: string) => document.querySelector(sel)?.getAttribute('content')?.trim() || undefined;
   const htmlLang = attr(document.documentElement, 'lang') || meta('meta[http-equiv="content-language" i]');
@@ -662,7 +682,7 @@ export function extractArticle(html: string, pageUrl: string): ExtractedArticle 
   }
   if (!article?.content) return null;
 
-  let blocks = convertToBlocks(article.content, { baseUrl, asset: assetRewriter(pageUrl) });
+  let blocks = convertToBlocks(article.content, { baseUrl, asset: opts.asset ?? assetRewriter(pageUrl), link: opts.link });
   let title = (article.title || docTitle || '').trim();
   // "Headline | Site Name" -> "Headline"
   const site = article.siteName?.trim();
@@ -693,7 +713,7 @@ export function extractArticle(html: string, pageUrl: string): ExtractedArticle 
   const dir = (article.dir || htmlDir || '').toLowerCase();
   let host = '';
   try {
-    host = new URL(pageUrl).hostname;
+    host = new URL(opts.hostUrl ?? pageUrl).hostname;
   } catch {}
   return {
     title: title || host,
