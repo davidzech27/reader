@@ -129,7 +129,7 @@ async function load(target: URL, timings: Record<string, number>, via?: Snapshot
     await withPage({ url: openUrl }, async (s) => {
       // The archive's toolbar and stylesheets must be gone before the page is read or measured.
       // (archive.today is not measured at all, and its header carries the capture time: left as it is.)
-      /*nostrip*/
+      if (via?.source === 'wayback') await s.page.evaluate(stripChromeExpression('wayback')).catch(() => 0);
       const [html, url] = [await s.page.content(), await s.page.url()];
       done('load');
       let tabUrl = openUrl;
