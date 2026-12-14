@@ -298,8 +298,14 @@ async function fromArchives(target: URL, why: 'gone' | 'empty', timings: Record<
   return finish(r);
 }
 
-async function run(target: URL): Promise<Result> {
+async function run(target: URL, archivedOnly = false): Promise<Result> {
   const timings: Record<string, number> = {};
+  if (archivedOnly) {
+    // Asked for the archived copy outright (a parked domain or a rewritten page still answers 200).
+    const archived = await fromArchives(target, 'gone', timings);
+    if (archived) return archived;
+    throw new ReaderError('not_article', 'No archived copy of this page could be loaded');
+  }
   try {
     return await load(target, timings);
   } catch (e) {
@@ -311,14 +317,18 @@ async function run(target: URL): Promise<Result> {
   }
 }
 
-export async function extract(rawUrl: string, opts: { fresh?: boolean } = {}): Promise<{ doc: ReaderDocument; meta: ExtractMeta }> {
+/**
+ * `fresh` skips the caches. `archived` skips the live page and loads the best archived copy instead (for pages
+ * that still answer but no longer say what they used to).
+ */
+export async function extract(rawUrl: string, opts: { fresh?: boolean; archived?: boolean } = {}): Promise<{ doc: ReaderDocument; meta: ExtractMeta }> {
   const target = parseTarget(rawUrl);
   await assertPublicHost(target);
-  const key = cacheKey(target);
+  const key = (opts.archived ? 'archived:' : '') + cacheKey(target);
 
   if (opts.fresh) {
     docCache.delete(key);
-    noArchive.delete(key);
+    noArchive.delete(cacheKey(target));
     for (const k of themeCache.keys()) if (k.startsWith(`${target.origin}#`)) themeCache.delete(k);
   }
   const hit = docCache.get(key);
@@ -326,7 +336,7 @@ export async function extract(rawUrl: string, opts: { fresh?: boolean } = {}): P
 
   let job = inflight.get(key);
   if (!job) {
-    job = run(target).finally(() => inflight.delete(key));
+    job = run(target, opts.archived).finally(() => inflight.delete(key));
     inflight.set(key, job);
   }
   const result = await job;
