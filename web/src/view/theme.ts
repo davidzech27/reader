@@ -113,7 +113,7 @@ function safeLength(v: string | undefined): string {
 }
 
 const cssString = (s: string) => `"${s.replace(/[\\"\n\r<>]/g, (c) => '\\' + c.charCodeAt(0).toString(16) + ' ')}"`;
-const cssToken = (s: string) => s.replace(/[^\w\s,\-+.%]/g, '');
+const cssToken = (s: string) => s.replace(/[^\w\s,\-+.%?]/g, ''); // '?' is the wildcard in unicode-range (U+00??)
 
 function fontFaceRule(f: FontFaceSpec): string {
   const parts = [

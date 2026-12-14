@@ -691,6 +691,15 @@ export function extractArticle(html: string, pageUrl: string, opts: ExtractOptio
     if (/\s[|\-–—·:•]\s*$/.test(head)) title = head.replace(/\s[|\-–—·:•]\s*$/, '').trim();
   }
 
+  // No declared site name: "Headline — overreacted" on overreacted.io. Drop a tail that is just the host's own name.
+  const tail = /^(.{6,}?)\s[|\-–—·:•]\s+([^|–—·•]{2,40})$/.exec(title);
+  if (tail) {
+    const norm = (x: string) => x.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    let labels: string[] = [];
+    try { labels = new URL(opts.hostUrl ?? pageUrl).hostname.split('.').filter((l) => l.length > 3 && l !== 'blog'); } catch { /* not a URL */ }
+    if (labels.some((l) => norm(l) === norm(tail[2]))) title = tail[1].trim();
+  }
+
   // The title is NOT repeated as a block.
   const t = normTitle(title);
   if (t) {

@@ -60,6 +60,10 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline 
   ticks.className = 'ol-ticks';
   const panel = document.createElement('div');
   panel.className = 'ol-panel';
+  const label = document.createElement('div');
+  label.className = 'ol-label';
+  label.textContent = 'Contents';
+  panel.appendChild(label);
   nav.append(ticks, panel);
   root.appendChild(nav);
 

@@ -1,8 +1,8 @@
-/* AI outline: ticks on the left edge that open into a list of sections. Colours come from the reader's tokens. */
+/* AI outline: a small pill of ticks on the left edge that opens into a contents card. Colours come from the reader's tokens. */
 
 .ol {
   position: absolute; z-index: 7;
-  left: var(--rd-safe-l); top: 50%;
+  left: calc(var(--rd-safe-l) + 18px); top: 50%;
   transform: translateY(-50%);
   max-height: calc(100% - var(--rd-safe-t) - var(--rd-safe-b) - 96px);
   display: none;
@@ -12,48 +12,52 @@
   -webkit-touch-callout: none;
 }
 .ol.has-items { display: block; }
-/* The existing scrub gesture shows its own minimap; keep the outline out of the way unless it is the one scrubbing. */
+/* The hold-and-drag scrub shows its own minimap; keep the outline out of the way unless it is the one scrubbing. */
 .rd-root[data-mode="scrubbing"] .ol:not(.is-scrubbing),
 .rd-root[data-mode="speed"] .ol { opacity: 0; pointer-events: none; }
 
-/* Ticks: a generous touch target with a narrow visible column. */
+/* The pill. */
 .ol-ticks {
   display: flex; flex-direction: column; justify-content: center;
-  width: 30px; padding: 10px 0 10px 8px;
+  width: 27px; padding: 6px 7px;
   max-height: inherit;
+  border-radius: 9px;
+  background: var(--rd-surface-2);
   cursor: pointer;
+  transition: background-color 0.15s ease;
 }
+.ol.is-open .ol-ticks { background: var(--rd-hairline); }
 .ol-ticks > i {
-  flex: 0 1 12px; min-height: 5px;
+  flex: 0 1 13.5px; min-height: 5px;
   position: relative;
   animation: ol-in 0.35s ease both;
 }
 .ol-ticks > i::before {
   content: ""; position: absolute; left: 0; top: 50%;
-  width: 12px; height: 1.5px; margin-top: -0.75px; border-radius: 1px;
-  background: var(--rd-text); opacity: 0.28;
-  transition: opacity 0.15s ease, width 0.15s ease, background-color 0.15s ease;
+  width: 100%; height: 1.5px; margin-top: -0.75px; border-radius: 1px;
+  background: var(--rd-text); opacity: 0.5;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
 }
-.ol-ticks > i.l2::before { width: 8px; }
-.ol-ticks > i.l3::before { width: 5px; }
-.ol-ticks > i.is-now::before { opacity: 1; }
-.ol-ticks > i.is-active::before { opacity: 1; width: 16px; background: var(--rd-accent); }
+.ol-ticks > i.l2::before { width: 70%; }
+.ol-ticks > i.l3::before { width: 45%; }
+.ol-ticks > i.is-now::before { opacity: 1; height: 2px; margin-top: -1px; }
+.ol-ticks > i.is-active::before { opacity: 1; background: var(--rd-accent); height: 2px; margin-top: -1px; }
 .ol.is-loading .ol-ticks::after {
-  content: ""; flex: none; width: 12px; height: 1.5px; margin-top: 6px; border-radius: 1px;
-  background: var(--rd-text); opacity: 0.28;
+  content: ""; flex: none; width: 100%; height: 1.5px; margin: 6px 0; border-radius: 1px;
+  background: var(--rd-text); opacity: 0.3;
   animation: ol-pulse 1s ease-in-out infinite alternate;
 }
 
-/* List of sections. */
+/* The contents card. */
 .ol-panel {
-  position: absolute; left: 30px; top: 50%;
-  width: min(19rem, calc(100vw - 30px - 16px - var(--rd-safe-l) - var(--rd-safe-r)));
+  position: absolute; left: calc(100% + 9px); top: 50%;
+  width: min(16.5rem, calc(100vw - 60px - var(--rd-safe-l) - var(--rd-safe-r)));
   max-height: min(34rem, calc(100vh - var(--rd-safe-t) - var(--rd-safe-b) - 32px));
   overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
-  padding: 8px;
-  border: 1px solid var(--rd-hairline); border-radius: 12px;
+  padding: 14px 6px 8px;
+  border: 1px solid var(--rd-hairline); border-radius: 8px;
   background: var(--rd-float-solid);
-  box-shadow: 0 10px 34px var(--rd-shadow);
+  box-shadow: 0 1px 3px var(--rd-shadow), 0 8px 24px var(--rd-shadow);
   opacity: 0; visibility: hidden; pointer-events: none;
   transform: translate(-6px, -50%);
   transition: opacity 0.14s ease, transform 0.14s ease, visibility 0s linear 0.14s;
@@ -64,30 +68,33 @@
   transform: translate(0, -50%);
   transition-delay: 0s;
 }
+.ol-label {
+  padding: 0 7px 8px;
+  font: 500 0.6875rem/1.2 var(--rd-font-ui); letter-spacing: 0.07em; text-transform: uppercase;
+  color: var(--rd-text);
+}
 .ol-row {
   display: block; width: 100%;
-  margin: 0; padding: 7px 10px; border: 0; border-radius: 7px;
+  margin: 0; padding: 6px 7px; border: 0; border-radius: 5px;
   background: none; color: var(--rd-muted);
-  font: 400 0.875rem/1.3 var(--rd-font-ui); text-align: left;
+  font: 400 0.9375rem/1.35 var(--rd-font-ui); text-align: left;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   cursor: pointer;
   animation: ol-in 0.35s ease both;
 }
-.ol-row.l1 { color: var(--rd-text); }
-.ol-row.l2 { padding-left: 24px; }
-.ol-row.l3 { padding-left: 38px; }
-.ol-row.is-now { color: var(--rd-text); font-weight: 600; }
-.ol-row.is-active, .ol:not(.is-scrubbing) .ol-row:hover { background: var(--rd-surface-2); color: var(--rd-text); }
+.ol-row.l2 { padding-left: 19px; }
+.ol-row.l3 { padding-left: 31px; }
+.ol-row.is-now { color: var(--rd-text); }
+.ol-row.is-active, .ol:not(.is-scrubbing) .ol-row:hover { color: var(--rd-text); }
+.ol-row.is-active { background: var(--rd-surface-2); }
 .ol-row:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: -2px; }
 
 @keyframes ol-in { from { opacity: 0; transform: translateX(-4px); } }
 @keyframes ol-pulse { from { opacity: 0.1; } to { opacity: 0.45; } }
 
-/* Narrow screens: the ticks live in the article's gutter, so keep them inside it. */
-@media (max-width: 520px) {
-  .ol-ticks { padding-left: 5px; }
-  .ol-ticks > i::before { width: 9px; }
-  .ol-ticks > i.l2::before { width: 6px; }
-  .ol-ticks > i.l3::before { width: 4px; }
-  .ol-ticks > i.is-active::before { width: 13px; }
+/* Narrow screens: the pill has to fit in the article's gutter without touching the text. */
+@media (max-width: 720px) {
+  .ol { left: calc(var(--rd-safe-l) + 2px); }
+  .ol-ticks { width: 17px; padding: 6px 4px; border-radius: 7px; }
+  .ol-ticks > i { flex-basis: 11px; }
 }
