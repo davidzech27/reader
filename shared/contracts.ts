@@ -145,9 +145,7 @@ export interface ApiError {
   };
 }
 
-/** GET /api/voices -> Voice[] */
-export interface VoiceRef { provider: 'elevenlabs' | 'cartesia' | 'mock'; voiceId: string; model?: string }
-export interface Voice { ref: VoiceRef; name: string; description?: string }
+export interface VoiceRef { provider: 'cartesia'; voiceId: string; model?: string }
 
 /** POST /api/speech  body: SpeechRequest  ->  SpeechResult.  One request = one text block. */
 export interface SpeechRequest { text: string; voice: VoiceRef; lang?: string }

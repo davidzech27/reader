@@ -1,16 +1,16 @@
 /**
- * Speech routes: GET /api/voices, POST /api/speech (see shared/contracts.ts §3).
+ * Speech route: POST /api/speech (Cartesia) (see shared/contracts.ts §3).
  * One request = one text block. Results are cached on disk by content hash.
- * API keys: ELEVENLABS_API_KEY / CARTESIA_API_KEY env vars (in the Claude cloud session the
- * egress proxy injects them, so the placeholder default is enough there).
+ * API key: CARTESIA_API_KEY env var (in the Claude cloud session the
+ * egress proxy injects it, so the placeholder default is enough there).
  */
 import { Hono } from 'hono';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { SpeechRequest, SpeechResult, SpeechTiming, Voice } from '../../shared/contracts.ts';
+import type { SpeechRequest, SpeechResult, SpeechTiming } from '../../shared/contracts.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CACHE_DIR = path.join(ROOT, '.cache/speech');
@@ -43,39 +43,6 @@ function wav(pcm: Buffer, sampleRate: number): Buffer {
   h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(sampleRate, 24); h.writeUInt32LE(sampleRate * 2, 28);
   h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
   return Buffer.concat([h, pcm]);
-}
-
-/* ── mock: silence with plausible timings, so everything works with no keys and no quota ── */
-function mock(req: SpeechRequest): SpeechResult {
-  let t = 150; const timings: SpeechTiming[] = [];
-  for (const w of tokens(req.text)) {
-    const d = 140 + 45 * w.text.length + (/[.!?]["”')]*$/.test(w.text) ? 320 : /[,;:]$/.test(w.text) ? 150 : 0);
-    timings.push({ start: w.start, end: w.end, startMs: t, endMs: t + d }); t += d;
-  }
-  const rate = 8000, durationMs = t + 150;
-  return { mime: 'audio/wav', audioBase64: wav(Buffer.alloc(Math.round(rate * durationMs / 1000) * 2), rate).toString('base64'), durationMs, timings: tidy(timings, durationMs) };
-}
-
-/* ── ElevenLabs: character-level alignment ── */
-async function elevenlabs(req: SpeechRequest, signal?: AbortSignal): Promise<SpeechResult> {
-  const model = req.voice.model || 'eleven_v3';
-  const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(req.voice.voiceId)}/with-timestamps?output_format=mp3_44100_128`, {
-    method: 'POST', signal, headers: { 'content-type': 'application/json', 'xi-api-key': key('ELEVENLABS_API_KEY') },
-    body: JSON.stringify({ text: req.text, model_id: model }),
-  });
-  if (!r.ok) throw new Error(`ElevenLabs ${r.status}: ${(await r.text()).slice(0, 300)}`);
-  const j = await r.json() as { audio_base64: string; alignment: { characters: string[]; character_start_times_seconds: number[]; character_end_times_seconds: number[] } };
-  const a = j.alignment, n = a.characters.length;
-  const durationMs = n ? a.character_end_times_seconds[n - 1] * 1000 : 0;
-  // The alignment normally mirrors the input 1:1; if the lengths differ, scale offsets proportionally.
-  const scale = n === req.text.length ? 1 : n / Math.max(1, req.text.length);
-  const at = (i: number) => Math.min(n - 1, Math.max(0, Math.round(i * scale)));
-  const timings = tokens(req.text).map((w) => ({
-    start: w.start, end: w.end,
-    startMs: a.character_start_times_seconds[at(w.start)] * 1000,
-    endMs: a.character_end_times_seconds[at(w.end - 1)] * 1000,
-  }));
-  return { mime: 'audio/mpeg', audioBase64: j.audio_base64, durationMs, timings: tidy(timings, durationMs) };
 }
 
 /* ── Cartesia: SSE stream of raw PCM chunks + word timestamps ── */
@@ -159,17 +126,16 @@ async function withRetry(signal: AbortSignal | undefined, job: () => Promise<Spe
 }
 
 export async function synthesize(req: SpeechRequest, signal?: AbortSignal): Promise<SpeechResult> {
-  if (req.voice.provider === 'mock') return mock(req);
   // Providers reject text with nothing to pronounce (a stray "[" or "—" paragraph): give it a short silence instead.
   if (!/[\p{L}\p{N}]/u.test(req.text)) return silence(req);
   const hash = createHash('sha256').update(JSON.stringify([req.voice, req.lang || '', req.text])).digest('hex');
   const file = path.join(CACHE_DIR, hash + '.json');
   if (existsSync(file)) return JSON.parse(await readFile(file, 'utf8'));
   let res: SpeechResult;
-  try { res = await slot(req.voice.provider, signal, () => withRetry(signal, () => (req.voice.provider === 'elevenlabs' ? elevenlabs(req, signal) : cartesia(req, signal)))); }
+  try { res = await slot(req.voice.provider, signal, () => withRetry(signal, () => cartesia(req, signal))); }
   catch (e) {
     // Text the provider refuses as input (e.g. a bare footnote marker "[1]") is skipped rather than stopping playback.
-    if (signal?.aborted || !/invalid|\b(400|422)\b/i.test((e as Error).message)) throw e;
+    if (signal?.aborted || !/^Cartesia (400|422)\b|^Cartesia: .*invalid/i.test((e as Error).message)) throw e;
     console.warn(`[speech] skipped ${JSON.stringify(req.text.slice(0, 60))}: ${(e as Error).message}`);
     res = silence(req);
   }
@@ -177,21 +143,11 @@ export async function synthesize(req: SpeechRequest, signal?: AbortSignal): Prom
   return res;
 }
 
-function voices(): Voice[] {
-  const out: Voice[] = [{ ref: { provider: 'mock', voiceId: 'silent' }, name: 'Silent (timing only)', description: 'No audio, no API usage — for development.' }];
-  try {
-    const list = JSON.parse(readFileSync(path.join(ROOT, 'elo/voices.json'), 'utf8')) as { provider: string; name: string; model: string; voiceId: string }[];
-    for (const v of list) out.push({ ref: { provider: v.provider === 'ElevenLabs' ? 'elevenlabs' : 'cartesia', voiceId: v.voiceId, model: v.model }, name: v.name, description: `${v.provider} · ${v.model}` });
-  } catch { /* ranker list is optional */ }
-  return out;
-}
-
 export const speech = new Hono();
-speech.get('/api/voices', (c) => c.json(voices()));
 speech.post('/api/speech', async (c) => {
   let req: SpeechRequest;
   try { req = await c.req.json(); } catch { return c.json({ error: { code: 'internal', message: 'Body must be JSON.' } }, 400); }
-  if (!req?.text?.trim() || !req.voice?.provider || !req.voice.voiceId) return c.json({ error: { code: 'internal', message: 'text and voice are required.' } }, 400);
+  if (!req?.text?.trim() || req.voice?.provider !== 'cartesia' || !req.voice.voiceId) return c.json({ error: { code: 'internal', message: 'text and voice are required.' } }, 400);
   if (req.text.length > MAX_CHARS) return c.json({ error: { code: 'internal', message: `Text block too long (max ${MAX_CHARS} chars).` } }, 413);
   try { return c.json(await synthesize(req, c.req.raw.signal)); }
   catch (e) { return c.json({ error: { code: 'upstream_error', message: (e as Error).message } }, 502); }

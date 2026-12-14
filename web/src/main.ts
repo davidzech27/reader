@@ -1,23 +1,18 @@
 /**
  * Integration: entry screen -> /api/extract -> view + player + gestures.
- * The article URL lives in ?url= so reload and the back button work; ?voice=provider:voiceId[:model] picks the voice; ?scrub=N sets the scrub gain.
+ * The article URL lives in ?url= so reload and the back button work; ?scrub=N sets the scrub gain.
  */
 import { tokenize, type ApiError, type ReaderDocument, type VoiceRef } from '../../shared/contracts.ts';
 import { renderEntry, renderReader, TOGGLE_EVENT } from './view/index.ts';
 import { createPlayer } from './player/index.ts';
 import { attachGesturesWith } from './gestures/index.ts';
 
-const DEFAULT_VOICE: VoiceRef = { provider: 'cartesia', voiceId: '25d7abcb-4d6d-4aca-adce-8a1c85620c8b', model: 'sonic-3' }; // Jessica — the user's pick from the blind ranker
+const VOICE: VoiceRef = { provider: 'cartesia', voiceId: '25d7abcb-4d6d-4aca-adce-8a1c85620c8b', model: 'sonic-3' }; // Jessica — the user's pick from the blind ranker
 const RATE_KEY = 'reader.rate';
 
 const mount = document.getElementById('app')!;
 const params = new URLSearchParams(location.search);
 
-function voiceFromParams(): VoiceRef {
-  const [provider, voiceId, model] = (params.get('voice') || '').split(':');
-  if ((provider === 'elevenlabs' || provider === 'cartesia' || provider === 'mock') && voiceId) return { provider, voiceId, model: model || undefined };
-  return DEFAULT_VOICE;
-}
 function savedRate(): number | undefined {
   try { const r = Number(localStorage.getItem(RATE_KEY)); return r > 0 ? r : undefined; } catch { return undefined; }
 }
@@ -33,7 +28,7 @@ function open(doc: ReaderDocument) {
   const words = tokenize(doc);
   document.title = doc.title ? `${doc.title} · Reader` : 'Reader';
   const view = renderReader(doc, words, mount);
-  const player = createPlayer(doc, words, { voice: voiceFromParams(), initialRate: savedRate() });
+  const player = createPlayer(doc, words, { voice: VOICE, initialRate: savedRate() });
   let lastRate = player.getState().rate;
   view.setPlayerState(player.getState());
   player.subscribe((s) => {

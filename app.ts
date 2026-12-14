@@ -23,7 +23,7 @@ const server = Bun.serve({
 });
 
 console.log(`Reader running at ${server.url}`);
-for (const k of ['CARTESIA_API_KEY', 'ELEVENLABS_API_KEY']) if (!process.env[k]) console.log(`  note: ${k} is not set — that provider's voices will fail`);
+if (!process.env.CARTESIA_API_KEY) console.log('  note: CARTESIA_API_KEY is not set — speech will fail');
 warmBrowser();
 
 const stop = () => { server.stop(); closeBrowser().finally(() => process.exit(0)); };
