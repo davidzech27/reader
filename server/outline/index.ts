@@ -3,10 +3,14 @@
  *   body:  OutlineRequest
  *   reply: one JSON object per line: OutlineEntry …, then {"done":true} or {"error":"…"}
  * Entries are anchored to text blocks, in reading order. Finished outlines are cached on disk.
- * Credentials: whatever the Anthropic SDK resolves (ANTHROPIC_API_KEY, or an `ant auth login` profile).
+ * Two ways to reach Claude, chosen by OUTLINE_VIA (api | claude-code):
+ *   api          the Anthropic SDK (ANTHROPIC_API_KEY, or an `ant auth login` profile)
+ *   claude-code  the local `claude` command in print mode, using whatever Claude Code is signed in with
+ * Default: api when ANTHROPIC_API_KEY is set, otherwise claude-code.
  */
 import Anthropic from '@anthropic-ai/sdk';
 import { Hono } from 'hono';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -68,7 +72,43 @@ function describe(e: unknown): string {
   return (e as Error)?.message || 'Outline failed.';
 }
 
+export const VIA: 'api' | 'claude-code' =
+  process.env.OUTLINE_VIA === 'api' || process.env.OUTLINE_VIA === 'claude-code' ? process.env.OUTLINE_VIA
+    : process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN ? 'api' : 'claude-code';
+
+/** Run `claude -p` with no tools and read its streamed text. OUTLINE_CLAUDE_MODEL picks the model (default: Claude Code's own). */
+function viaClaudeCode(req: OutlineRequest, emit: (e: OutlineEntry) => void, signal: AbortSignal): Promise<void> {
+  const parser = lineParser(req.items, emit);
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+    '--system-prompt', SYSTEM, '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--effort', 'low'];
+  if (process.env.OUTLINE_CLAUDE_MODEL) args.push('--model', process.env.OUTLINE_CLAUDE_MODEL);
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.env.CLAUDE_BIN || 'claude', args, { stdio: ['pipe', 'pipe', 'pipe'], signal });
+    let buf = '', err = '', failure = '', streamed = false;
+    const take = (line: string) => {
+      if (!line.trim()) return;
+      let o: any;
+      try { o = JSON.parse(line); } catch { return; }
+      if (o.type === 'stream_event' && o.event?.type === 'content_block_delta' && o.event.delta?.type === 'text_delta') { streamed = true; parser.push(o.event.delta.text); }
+      else if (o.type === 'result') {
+        if (o.is_error) failure = String(o.result || o.subtype || 'Claude Code reported an error.');
+        else if (!streamed && typeof o.result === 'string') parser.push(o.result); // no partial events: use the final text
+      }
+    };
+    child.stdout.on('data', (d: Buffer) => { buf += d.toString('utf8'); let i: number; while ((i = buf.indexOf('\n')) >= 0) { take(buf.slice(0, i)); buf = buf.slice(i + 1); } });
+    child.stderr.on('data', (d: Buffer) => { err = (err + d.toString('utf8')).slice(-600); });
+    child.on('error', (e: NodeJS.ErrnoException) => reject(e.code === 'ENOENT' ? new Error('The outline is set to use Claude Code, but the `claude` command was not found. Install Claude Code, or set ANTHROPIC_API_KEY.') : e));
+    child.on('close', (code) => {
+      take(buf); parser.end();
+      if (failure || code) reject(new Error(`Claude Code: ${failure || err.trim() || `exited with code ${code}`}`)); else resolve();
+    });
+    child.stdin.on('error', () => { /* the process went away; 'close' reports it */ });
+    child.stdin.end(prompt(req));
+  });
+}
+
 async function generate(req: OutlineRequest, emit: (e: OutlineEntry) => void, signal: AbortSignal): Promise<void> {
+  if (VIA === 'claude-code') return viaClaudeCode(req, emit, signal);
   try {
     await run(req, emit, signal, true);
   } catch (e) {
@@ -106,7 +146,7 @@ outline.post('/api/outline', async (c) => {
   }
   if (req.items.reduce((n, it) => n + it.text.length, 0) > MAX_CHARS) return c.json({ error: { code: 'internal', message: 'Article too long to outline.' } }, 413);
 
-  const hash = createHash('sha256').update(JSON.stringify([VERSION, MODEL, req.title, req.items.map((it) => [it.id, it.kind, it.level, it.text])])).digest('hex');
+  const hash = createHash('sha256').update(JSON.stringify([VERSION, VIA === 'api' ? MODEL : `claude-code:${process.env.OUTLINE_CLAUDE_MODEL ?? ''}`, req.title, req.items.map((it) => [it.id, it.kind, it.level, it.text])])).digest('hex');
   const file = path.join(CACHE_DIR, hash + '.json');
   const signal = c.req.raw.signal;
   const enc = new TextEncoder();
