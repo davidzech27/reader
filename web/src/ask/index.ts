@@ -20,7 +20,7 @@ const DRAG_SLOP = 8;
 const TIP_DY = -40;   // the highlighter tip sits above the finger so the text under it stays visible
 const EDGE = 84;      // auto-scroll when the tip is this close to the top or bottom
 const EDGE_SPEED = 14;
-const DWELL_MS = 260;  // pause this long on a word to start selecting from it
+const DWELL_MS = 180;  // pause this long on a word to start selecting from it
 const DWELL_SLOP = 10;
 
 export function mergeRanges(ranges: Range[]): Range[] {
@@ -89,7 +89,14 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
 
   let ranges: Range[] = [];
   let live: Range | null = null; // the range being dragged out
-  const spansOf = (i: number) => article.querySelectorAll<HTMLElement>(`.w[data-w="${i}"]`);
+  // One pass over the article instead of a selector query per word (a selection can be hundreds of words).
+  const spanMap = new Map<number, HTMLElement[]>();
+  for (const el of article.querySelectorAll<HTMLElement>('.w[data-w]')) {
+    const i = Number(el.dataset.w), list = spanMap.get(i);
+    if (list) list.push(el); else spanMap.set(i, [el]);
+  }
+  const NONE: HTMLElement[] = [];
+  const spansOf = (i: number) => spanMap.get(i) ?? NONE;
 
   // Paint: the Highlight API gives one continuous band (spaces included); the class is the fallback and the tap target.
   const highlights = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
@@ -125,9 +132,9 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
       article.classList.toggle('ask-hl', true);
     }
     btn.classList.toggle('has-sel', ranges.length > 0);
-    btn.href = buildPrompt(doc, words, ranges).url;
+    if (!drag?.on) link(); // building the link walks the whole article: never while a drag is in flight
   }
-  render();
+  function link(): void { btn.href = buildPrompt(doc, words, ranges).url; }
 
   /* ── drag to select ── */
   let drag: { id: number; x0: number; y0: number; x: number; y: number; on: boolean; anchor: number | null; raf: number; ax: number; ay: number; timer: number; edging: boolean } | null = null;
@@ -176,9 +183,11 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
     suppressClick = false;
     try { btn.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
   }
+  let moveRaf = 0;
   function onMove(e: PointerEvent): void {
     if (!drag || e.pointerId !== drag.id) return;
     drag.x = e.clientX; drag.y = e.clientY;
+    if (drag.on) { if (!moveRaf) moveRaf = requestAnimationFrame(() => { moveRaf = 0; update(); }); return; }
     if (!drag.on) {
       if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < DRAG_SLOP) return;
       drag.on = true;
@@ -194,6 +203,7 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
     if (!d) return;
     drag = null;
     cancelAnimationFrame(d.raf);
+    cancelAnimationFrame(moveRaf); moveRaf = 0;
     clearTimeout(d.timer);
     if (!d.on) return;
     btn.classList.remove('is-dragging', 'is-armed');
@@ -201,6 +211,8 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
     if (commit && live) ranges = mergeRanges([...ranges, live]);
     live = null;
     view.setInteractionMode('idle');
+    // Stay where the user was selecting: tell the auto-follow this was a manual scroll, or it would snap back to the voice.
+    scroller.dispatchEvent(new WheelEvent('wheel'));
     render();
   }
   const onUp = (e: PointerEvent) => { if (drag && e.pointerId === drag.id) end(true); };
@@ -224,6 +236,8 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
   }
   const noScroll = (e: TouchEvent) => { if (drag?.on && e.cancelable) e.preventDefault(); };
   const noMenu = (e: Event) => e.preventDefault();
+
+  render();
 
   btn.addEventListener('pointerdown', onDown);
   btn.addEventListener('pointermove', onMove);

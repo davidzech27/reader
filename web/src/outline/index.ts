@@ -167,6 +167,7 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline 
   }
 
   function onDown(e: PointerEvent): void {
+    if (!items.length && e.pointerType !== 'mouse') { sticky = !sticky; setOpen(sticky); return; } // error note: tap to show
     if (drag || !items.length || (e.pointerType === 'mouse' && e.button !== 0)) return;
     const touch = e.pointerType !== 'mouse';
     const onRow = !!(e.target as Element).closest?.('.ol-row');
@@ -218,7 +219,19 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline 
   const ctl = new AbortController();
   nav.classList.add('is-loading');
   source(doc, add, ctl.signal)
-    .catch((e) => { if (!ctl.signal.aborted) console.warn('[outline]', (e as Error).message); })
+    .catch((e) => {
+      if (ctl.signal.aborted) return;
+      console.warn('[outline]', (e as Error).message);
+      if (items.length) return; // keep whatever arrived before the failure
+      // Say why there is no outline instead of showing nothing.
+      label.textContent = 'No outline';
+      const note = document.createElement('div');
+      note.className = 'ol-note';
+      note.textContent = (e as Error).message;
+      panel.appendChild(note);
+      ticks.appendChild(document.createElement('i')).className = 'l3';
+      nav.classList.add('has-items', 'is-error');
+    })
     .finally(() => nav.classList.remove('is-loading'));
 
   return () => {

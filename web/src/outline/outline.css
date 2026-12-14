@@ -98,3 +98,7 @@
   .ol-ticks { width: 17px; padding: 6px 4px; border-radius: 7px; }
   .ol-ticks > i { flex-basis: 11px; }
 }
+
+/* No outline: one faint tick; the card says why. */
+.ol.is-error .ol-ticks > i::before { opacity: 0.25; }
+.ol-note { padding: 0 7px 8px; font: 400 0.8125rem/1.4 var(--rd-font-ui); color: var(--rd-muted); white-space: normal; }

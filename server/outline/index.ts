@@ -69,13 +69,23 @@ function describe(e: unknown): string {
 }
 
 async function generate(req: OutlineRequest, emit: (e: OutlineEntry) => void, signal: AbortSignal): Promise<void> {
+  try {
+    await run(req, emit, signal, true);
+  } catch (e) {
+    // Some accounts and platforms don't have the server-side fallback beta: the outline doesn't depend on it.
+    if (!(e instanceof Anthropic.BadRequestError) && !(e instanceof Anthropic.PermissionDeniedError)) throw e;
+    console.warn(`[outline] retrying without the fallback beta: ${e.message}`);
+    await run(req, emit, signal, false);
+  }
+}
+
+async function run(req: OutlineRequest, emit: (e: OutlineEntry) => void, signal: AbortSignal, withFallback: boolean): Promise<void> {
   const parser = lineParser(req.items, emit);
   const stream = client.beta.messages.stream({
     model: MODEL,
     max_tokens: 32000,
     output_config: { effort: 'low' }, // an outline should start appearing quickly
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
+    ...(withFallback ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
     system: SYSTEM,
     messages: [{ role: 'user', content: prompt(req) }],
   }, { signal });
@@ -113,7 +123,8 @@ outline.post('/api/outline', async (c) => {
         }
         const entries: OutlineEntry[] = [];
         await generate(req, (e) => { entries.push(e); send(e); }, signal);
-        if (entries.length) { await mkdir(CACHE_DIR, { recursive: true }); await writeFile(file, JSON.stringify(entries)); }
+        if (!entries.length) throw new Error('Claude replied, but not with an outline.');
+        await mkdir(CACHE_DIR, { recursive: true }); await writeFile(file, JSON.stringify(entries));
         send({ done: true });
       } catch (e) {
         if (!signal.aborted) { console.warn(`[outline] ${describe(e)}`); send({ error: describe(e) }); }
