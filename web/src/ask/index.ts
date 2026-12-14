@@ -17,11 +17,12 @@ const CLAUDE_URL = 'https://claude.ai/new?q=';
 /** Longest link we build. Long links are dropped by some browsers and servers, so the article is trimmed to fit. */
 export const MAX_URL_CHARS = 12000;
 const DRAG_SLOP = 8;
-const TIP_DY = -40;   // the highlighter tip sits above the finger so the text under it stays visible
+const TIP_DY = -34; // the selecting point sits just above the button, which stays under the finger
 const EDGE = 84;      // auto-scroll when the tip is this close to the top or bottom
 const EDGE_SPEED = 14;
 const DWELL_MS = 180;  // pause this long on a word to start selecting from it
 const DWELL_SLOP = 10;
+const FAR = 28; // travel before a press counts as a real drag (edge scrolling, swallowing the click)
 
 export function mergeRanges(ranges: Range[]): Range[] {
   const out: Range[] = [];
@@ -137,14 +138,28 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
   function link(): void { btn.href = buildPrompt(doc, words, ranges).url; }
 
   /* ── drag to select ── */
-  let drag: { id: number; x0: number; y0: number; x: number; y: number; on: boolean; anchor: number | null; raf: number; ax: number; ay: number; timer: number; edging: boolean } | null = null;
+  let drag: { id: number; x0: number; y0: number; x: number; y: number; on: boolean; anchor: number | null; raf: number; ax: number; ay: number; timer: number; edging: boolean; far: boolean } | null = null;
   let suppressClick = false;
 
-  function tip(): { x: number; y: number } { return { x: drag!.x, y: drag!.y + TIP_DY }; }
+  // The button moves exactly as far as the pointer has: it never jumps or resizes when a drag begins.
+  // Nothing moves inside the click slop; from there the offset eases up to the pointer's full travel, so there is no step.
+  function offset(): { x: number; y: number } {
+    const dx = drag!.x - drag!.x0, dy = drag!.y - drag!.y0;
+    const k = drag!.far ? 1 : Math.min(1, Math.max(0, (Math.hypot(dx, dy) - DRAG_SLOP) / (FAR - DRAG_SLOP)));
+    return { x: dx * k, y: dy * k };
+  }
+  function centre(): { x: number; y: number } { const o = offset(); return { x: home.x + o.x, y: home.y + o.y }; }
+  function tip(): { x: number; y: number } { const c = centre(); return { x: c.x, y: c.y + TIP_DY }; }
   function update(): void {
     if (!drag?.on) return;
     const { x, y } = tip();
-    btn.style.transform = `translate(${x - home.x}px, ${y - home.y}px) scale(0.5)`;
+    if (!drag.far && Math.hypot(drag.x - drag.x0, drag.y - drag.y0) > FAR) {
+      drag.far = true;
+      view.setInteractionMode('held'); // stop the page following the voice while the user is selecting
+    }
+    const o = offset();
+    btn.style.transform = `translate(${o.x}px, ${o.y}px)`;
+    if (!drag.far) return; // still a wobbling press
     if (drag.anchor == null) {
       // Not locked on yet: (re)start the dwell clock whenever the tip moves on.
       if (drag.edging || Math.hypot(x - drag.ax, y - drag.ay) > DWELL_SLOP) { drag.ax = x; drag.ay = y; clearTimeout(drag.timer); drag.timer = drag.edging ? 0 : window.setTimeout(lock, DWELL_MS); }
@@ -169,8 +184,8 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
     if (!drag?.on) return;
     const r = scroller.getBoundingClientRect(), y = tip().y;
     const d = y < r.top + EDGE ? -(1 - Math.max(0, y - r.top) / EDGE) : y > r.bottom - EDGE ? 1 - Math.max(0, r.bottom - y) / EDGE : 0;
-    drag.edging = d !== 0;
-    if (d) { scroller.scrollTop += d * EDGE_SPEED; update(); }
+    drag.edging = drag.far && d !== 0;
+    if (drag.edging) { scroller.scrollTop += d * EDGE_SPEED; update(); }
     drag.raf = requestAnimationFrame(edgeScroll);
   }
   let home = { x: 0, y: 0 };
@@ -179,7 +194,7 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
     if (drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
     const r = btn.getBoundingClientRect();
     home = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, on: false, anchor: null, raf: 0, ax: -1e9, ay: -1e9, timer: 0, edging: false };
+    drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, on: false, anchor: null, raf: 0, ax: -1e9, ay: -1e9, timer: 0, edging: false, far: false };
     suppressClick = false;
     try { btn.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
   }
@@ -193,7 +208,6 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
       drag.on = true;
       suppressClick = true;
       btn.classList.add('is-dragging');
-      view.setInteractionMode('held'); // stop the page following the voice while the user is selecting
       drag.raf = requestAnimationFrame(edgeScroll);
     }
     update();
@@ -208,6 +222,7 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
     if (!d.on) return;
     btn.classList.remove('is-dragging', 'is-armed');
     btn.style.transform = '';
+    if (!d.far) { suppressClick = false; return; } // a press that only wobbled is still a click
     if (commit && live) ranges = mergeRanges([...ranges, live]);
     live = null;
     view.setInteractionMode('idle');

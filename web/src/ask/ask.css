@@ -15,7 +15,7 @@
   transition: transform 0.22s cubic-bezier(0.3, 0.7, 0.3, 1), background-color 0.15s ease, color 0.15s ease, opacity 0.2s ease;
 }
 .ask.has-sel { background: var(--rd-accent); color: var(--rd-bg); border-color: transparent; }
-.ask.is-dragging { transition: transform 0.06s linear, background-color 0.15s ease, color 0.15s ease; cursor: grabbing; will-change: transform; }
+.ask.is-dragging { transition: transform 0s, background-color 0.15s ease, color 0.15s ease; cursor: grabbing; will-change: transform; }
 .ask.is-armed { background: var(--rd-accent); color: var(--rd-bg); border-color: transparent; }
 .ask:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: 3px; }
 .rd-root[data-mode="scrubbing"] .ask, .rd-root[data-mode="speed"] .ask { opacity: 0; pointer-events: none; }
