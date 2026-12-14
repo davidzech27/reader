@@ -1,0 +1,25 @@
+/* "Ask Claude" button and the passages selected with it. Colours come from the reader's tokens. */
+
+.ask {
+  position: absolute; z-index: 8;
+  right: calc(var(--rd-safe-r) + 16px); bottom: calc(var(--rd-safe-b) + 16px);
+  width: 44px; height: 44px; border-radius: 50%;
+  display: grid; place-items: center;
+  color: var(--rd-text); background: var(--rd-float-solid);
+  border: 1px solid var(--rd-hairline);
+  box-shadow: 0 4px 16px var(--rd-shadow);
+  text-decoration: none; cursor: pointer;
+  touch-action: none;
+  -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+  transition: transform 0.22s cubic-bezier(0.3, 0.7, 0.3, 1), background-color 0.15s ease, color 0.15s ease, opacity 0.2s ease;
+}
+.ask.has-sel { background: var(--rd-accent); color: var(--rd-bg); border-color: transparent; }
+.ask.is-dragging { transition: background-color 0.15s ease, color 0.15s ease; cursor: grabbing; }
+.ask.is-armed { background: var(--rd-accent); color: var(--rd-bg); border-color: transparent; }
+.ask:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: 3px; }
+.rd-root[data-mode="scrubbing"] .ask, .rd-root[data-mode="speed"] .ask { opacity: 0; pointer-events: none; }
+
+/* Selected words. Where the Highlight API paints the band (article.ask-hl), the class only marks the tap target. */
+.w.is-sel { cursor: pointer; }
+.rd-article:not(.ask-hl) .w.is-sel { background: color-mix(in srgb, var(--rd-accent) 26%, transparent); }

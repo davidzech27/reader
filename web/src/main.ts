@@ -7,6 +7,7 @@ import { renderEntry, renderReader, TOGGLE_EVENT } from './view/index.ts';
 import { createPlayer } from './player/index.ts';
 import { attachGesturesWith } from './gestures/index.ts';
 import { attachOutline } from './outline/index.ts';
+import { attachAsk } from './ask/index.ts';
 
 const VOICE: VoiceRef = { provider: 'cartesia', voiceId: '25d7abcb-4d6d-4aca-adce-8a1c85620c8b', model: 'sonic-3' }; // Jessica — the user's pick from the blind ranker
 const RATE_KEY = 'reader.rate';
@@ -41,6 +42,7 @@ function open(doc: ReaderDocument) {
   const scrub = Number(params.get('scrub'));
   attachGesturesWith({ view, player }, scrub > 0 ? { scrub: { viewportsPerScreen: scrub } } : {});
   attachOutline({ doc, words, view, player });
+  attachAsk({ doc, words, view });
   mount.addEventListener(TOGGLE_EVENT, () => {
     const st = player.getState().status;
     if (st === 'playing' || st === 'loading') player.pause(); else player.play();
