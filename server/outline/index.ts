@@ -1,0 +1,126 @@
+/**
+ * POST /api/outline — an AI-written outline of the article, streamed as NDJSON.
+ *   body:  OutlineRequest
+ *   reply: one JSON object per line: OutlineEntry …, then {"done":true} or {"error":"…"}
+ * Entries are anchored to text blocks, in reading order. Finished outlines are cached on disk.
+ * Credentials: whatever the Anthropic SDK resolves (ANTHROPIC_API_KEY, or an `ant auth login` profile).
+ */
+import Anthropic from '@anthropic-ai/sdk';
+import { Hono } from 'hono';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export interface OutlineItem { id: string; kind: 'heading' | 'paragraph' | 'quote' | 'listItem'; level?: number; text: string }
+export interface OutlineRequest { title: string; lang?: string; items: OutlineItem[] }
+export interface OutlineEntry { blockId: string; level: 1 | 2 | 3; title: string }
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const CACHE_DIR = path.join(ROOT, '.cache/outline');
+const MODEL = 'claude-opus-5-5';
+const VERSION = 1; // bump to invalidate cached outlines when the prompt changes
+const MAX_CHARS = 1_500_000;
+const MIN_ITEMS = 6; // shorter pages need no outline
+
+const SYSTEM = `You write the navigation outline for a long article that is being read aloud. The reader sees your outline as a compact table of contents beside the text and uses it to jump around, so each entry has to tell them what that stretch of the article is about.
+
+The article arrives as numbered blocks, one per line: [number] text. Blocks the author marked as headings carry their level, like [12] (h2) text.
+
+Reply with the outline only, one entry per line, in this exact form:
+number|level|title
+
+- number is the block where that section starts. Entries go in ascending order and no number repeats.
+- level is 1, 2 or 3: 1 for the article's main parts, 2 and 3 for points nested inside the part above them.
+- title is at most seven words, in the article's own language, with no trailing punctuation. Say what the section claims or covers rather than labelling its role: "Why cold emails get ignored" helps a reader, "Introduction" or "Key point" does not.
+
+Cover the whole article from its opening to its end, at a grain that makes the outline useful for navigation: roughly one entry per minute or two of reading, more where the argument turns quickly, fewer through long stretches on one point. The author's headings are good anchors, and you can keep their wording when it is already clear, but articles are often under-headed or headed with jokes, so add entries where a real shift happens without a heading and rewrite headings that would not make sense out of context.`;
+
+const client = new Anthropic();
+
+function prompt(req: OutlineRequest): string {
+  const lines = req.items.map((it, i) => `[${i}] ${it.kind === 'heading' ? `(h${it.level ?? 2}) ` : ''}${it.text.replace(/\s+/g, ' ').trim()}`);
+  return `Title: ${req.title}\n\n${lines.join('\n')}`;
+}
+
+/** Turns the model's text stream into validated entries, tolerating partial lines. */
+export function lineParser(items: OutlineItem[], emit: (e: OutlineEntry) => void) {
+  let buf = '', last = -1;
+  const take = (line: string) => {
+    const m = /^\s*\[?(\d+)\]?\s*\|\s*([123])\s*\|\s*(.+?)\s*$/.exec(line);
+    if (!m) return;
+    const n = Number(m[1]);
+    if (n <= last || n >= items.length) return;
+    last = n;
+    emit({ blockId: items[n].id, level: Number(m[2]) as 1 | 2 | 3, title: m[3].slice(0, 90) });
+  };
+  return {
+    push(text: string) { buf += text; let i: number; while ((i = buf.indexOf('\n')) >= 0) { take(buf.slice(0, i)); buf = buf.slice(i + 1); } },
+    end() { take(buf); buf = ''; },
+  };
+}
+
+function describe(e: unknown): string {
+  if (e instanceof Anthropic.AuthenticationError || /authentication method|apiKey|authToken/i.test((e as Error)?.message ?? '')) return 'The outline needs an Anthropic API key (set ANTHROPIC_API_KEY or run `ant auth login`).';
+  if (e instanceof Anthropic.RateLimitError) return 'The outline was rate limited by the Claude API.';
+  if (e instanceof Anthropic.APIError) return `Claude API error ${e.status ?? ''}: ${e.message}`.trim();
+  return (e as Error)?.message || 'Outline failed.';
+}
+
+async function generate(req: OutlineRequest, emit: (e: OutlineEntry) => void, signal: AbortSignal): Promise<void> {
+  const parser = lineParser(req.items, emit);
+  const stream = client.beta.messages.stream({
+    model: MODEL,
+    max_tokens: 32000,
+    output_config: { effort: 'low' }, // an outline should start appearing quickly
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default',
+    system: SYSTEM,
+    messages: [{ role: 'user', content: prompt(req) }],
+  }, { signal });
+  for await (const event of stream) {
+    if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') parser.push(event.delta.text);
+  }
+  const final = await stream.finalMessage();
+  if (final.stop_reason === 'refusal') throw new Error('Claude declined to outline this page.');
+  parser.end();
+}
+
+export const outline = new Hono();
+outline.post('/api/outline', async (c) => {
+  let req: OutlineRequest;
+  try { req = await c.req.json(); } catch { return c.json({ error: { code: 'internal', message: 'Body must be JSON.' } }, 400); }
+  if (!Array.isArray(req?.items) || req.items.some((it) => typeof it?.id !== 'string' || typeof it?.text !== 'string')) {
+    return c.json({ error: { code: 'internal', message: 'items are required.' } }, 400);
+  }
+  if (req.items.reduce((n, it) => n + it.text.length, 0) > MAX_CHARS) return c.json({ error: { code: 'internal', message: 'Article too long to outline.' } }, 413);
+
+  const hash = createHash('sha256').update(JSON.stringify([VERSION, MODEL, req.title, req.items.map((it) => [it.id, it.kind, it.level, it.text])])).digest('hex');
+  const file = path.join(CACHE_DIR, hash + '.json');
+  const signal = c.req.raw.signal;
+  const enc = new TextEncoder();
+
+  const body = new ReadableStream<Uint8Array>({
+    async start(ctl) {
+      const send = (o: unknown) => { try { ctl.enqueue(enc.encode(JSON.stringify(o) + '\n')); } catch { /* client went away */ } };
+      try {
+        if (req.items.length < MIN_ITEMS) { send({ done: true }); return; }
+        if (existsSync(file)) {
+          for (const e of JSON.parse(await readFile(file, 'utf8')) as OutlineEntry[]) send(e);
+          send({ done: true });
+          return;
+        }
+        const entries: OutlineEntry[] = [];
+        await generate(req, (e) => { entries.push(e); send(e); }, signal);
+        if (entries.length) { await mkdir(CACHE_DIR, { recursive: true }); await writeFile(file, JSON.stringify(entries)); }
+        send({ done: true });
+      } catch (e) {
+        if (!signal.aborted) { console.warn(`[outline] ${describe(e)}`); send({ error: describe(e) }); }
+      } finally {
+        try { ctl.close(); } catch { /* already closed */ }
+      }
+    },
+  });
+  return new Response(body, { headers: { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' } });
+});

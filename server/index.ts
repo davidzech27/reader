@@ -17,6 +17,7 @@ import { proxyAsset } from './extract/asset.ts';
 import { closeBrowser, warmBrowser } from './extract/browser.ts';
 import { ReaderError } from './extract/net.ts';
 import { extract } from './extract/pipeline.ts';
+import { outline } from './outline/index.ts';
 import { speech } from './speech/index.ts';
 
 export const app = new Hono();
@@ -65,6 +66,7 @@ function fail(c: Context, e: unknown): Response {
 }
 
 app.route('/', speech);
+app.route('/', outline);
 
 app.get('/api/health', (c) => c.json({ ok: true }));
 

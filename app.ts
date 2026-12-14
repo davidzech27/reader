@@ -24,6 +24,7 @@ const server = Bun.serve({
 
 console.log(`Reader running at ${server.url}`);
 if (!process.env.CARTESIA_API_KEY) console.log('  note: CARTESIA_API_KEY is not set — speech will fail');
+if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) console.log('  note: ANTHROPIC_API_KEY is not set — the outline needs it (or an `ant auth login` profile)');
 warmBrowser();
 
 const stop = () => { server.stop(); closeBrowser().finally(() => process.exit(0)); };
