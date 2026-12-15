@@ -1,12 +1,13 @@
-/* "Ask Claude" button and the passages selected with it. Colours come from the reader's tokens. */
+/* "Ask Claude" button and the passages selected with it, in Claude's own colours: orange mark on ivory. */
 
 .ask {
   position: absolute; z-index: 8;
   right: calc(var(--rd-safe-r) + 16px); bottom: calc(var(--rd-safe-b) + 16px);
   width: 44px; height: 44px; border-radius: 50%;
   display: grid; place-items: center;
-  color: var(--rd-text); background: var(--rd-float-solid);
-  border: 1px solid var(--rd-hairline);
+  --ask-orange: #D97757; --ask-ivory: #FAF9F5;
+  color: var(--ask-orange); background: var(--ask-ivory);
+  border: 1px solid color-mix(in srgb, var(--ask-orange) 22%, var(--ask-ivory));
   box-shadow: 0 4px 16px var(--rd-shadow);
   text-decoration: none; cursor: pointer;
   touch-action: none;
@@ -14,7 +15,7 @@
   -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
   transition: transform 0.22s cubic-bezier(0.3, 0.7, 0.3, 1), background-color 0.15s ease, color 0.15s ease, opacity 0.2s ease;
 }
-.ask.has-sel { background: var(--rd-accent); color: var(--rd-bg); border-color: transparent; }
+.ask.has-sel { background: var(--ask-orange); color: var(--ask-ivory); border-color: transparent; }
 /* Carried: a small pointer above the finger, with a caret marking the exact word. */
 .ask::before {
   content: ""; position: absolute; left: 50%; bottom: calc(100% + 2px);
@@ -23,16 +24,16 @@
 }
 .ask.is-dragging { transition: background-color 0.15s ease, color 0.15s ease; cursor: grabbing; will-change: transform; pointer-events: none; box-shadow: 0 2px 8px var(--rd-shadow); }
 .ask.is-dragging::before { opacity: 1; }
-.ask.is-armed { background: var(--rd-accent); color: var(--rd-bg); border-color: transparent; }
-.ask.is-armed::before { background: var(--rd-accent); }
-.ask:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: 3px; }
+.ask.is-armed { background: var(--ask-orange); color: var(--ask-ivory); border-color: transparent; }
+.ask.is-armed::before { background: var(--ask-orange); }
+.ask:focus-visible { outline: 2px solid var(--ask-orange); outline-offset: 3px; }
 .rd-root[data-mode="scrubbing"] .ask, .rd-root[data-mode="speed"] .ask { opacity: 0; pointer-events: none; }
 
 /* Selected words. Where the Highlight API paints the band (article.ask-hl), the class only marks the tap target. */
 .w.is-sel { cursor: pointer; }
-.rd-article:not(.ask-hl) .w.is-sel { background: color-mix(in srgb, var(--rd-accent) 26%, transparent); }
+.rd-article:not(.ask-hl) .w.is-sel { background: color-mix(in srgb, #D97757 30%, transparent); }
 /* The word the caret is on, before it locks. */
-.w.is-aim { box-shadow: inset 0 -2px 0 var(--rd-accent); }
+.w.is-aim { box-shadow: inset 0 -2px 0 #D97757; }
 
 /* Selecting is not a hold: keep the reader's hold frame, card and pinned marker out of it, and leave the dock alone. */
 .rd-root.is-asking .rd-holdframe, .rd-root.is-asking .rd-card-held { opacity: 0; }
