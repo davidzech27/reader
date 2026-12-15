@@ -313,6 +313,7 @@ async function run(target: URL, archivedOnly = false): Promise<Result> {
     if (!why) throw e;
     const archived = await fromArchives(target, why, timings).catch((ae) => (console.warn(`[extract] archive fallback failed: ${ae?.message ?? ae}`), null));
     if (archived) return archived;
+    if (e instanceof ReaderError) throw new ReaderError(e.code, `${e.message.replace(/\.? For more information.*$/, '')}. No archived copy could be loaded either.`);
     throw e;
   }
 }

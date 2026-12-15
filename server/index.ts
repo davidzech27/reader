@@ -77,7 +77,7 @@ app.get('/api/extract', rateLimit('extract', Number(process.env.EXTRACT_RPM ?? 3
   if (!url) return fail(c, new ReaderError('bad_url', 'Missing ?url='));
   try {
     const t = performance.now();
-    const { doc, meta } = await extract(url, { fresh: c.req.query('fresh') === '1' });
+    const { doc, meta } = await extract(url, { fresh: c.req.query('fresh') === '1', archived: c.req.query('archived') === '1' });
     const timing = Object.entries({ ...meta.timings, total: Math.round(performance.now() - t) })
       .map(([k, v]) => `${k};dur=${v}`)
       .join(', ');
