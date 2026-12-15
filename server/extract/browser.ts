@@ -10,10 +10,16 @@
  *
  * Setup: `bunx playwright install chromium` once. CHROMIUM_PATH points at another Chromium/Chrome binary.
  *
- * Optional: with BROWSERBASE_API_KEY set, pages opened with `remote: true` (archive.today, which puts a CAPTCHA in
- * front of automated browsers) load in a Browserbase cloud browser instead, which solves the challenge itself.
- * BROWSERBASE_PROJECT_ID is only needed when the key covers several projects.
+ * archive.today puts a "are you human" check in front of automated browsers, so it is handled differently:
+ *   via 'profile'  a browser with a profile kept on disk (data/browser-profile), talking to the network directly.
+ *                  Once the check has been passed its cookie is remembered, so later pages load straight away.
+ *                  If the check comes up, the load fails with reason 'challenge'.
+ *   via 'human'    the same profile in a visible window on this machine: the person passes the check themselves,
+ *                  and the page is read once it is through.
+ *   via 'remote'   with BROWSERBASE_API_KEY set, a Browserbase cloud browser, which solves the check itself.
+ *                  BROWSERBASE_PROJECT_ID is only needed when the key covers several projects.
  */
+import path from 'node:path';
 import { BROWSER_UA, readCapped, safeFetch } from './net.ts';
 
 export interface CapturedSheet { url: string; text: string }
@@ -37,12 +43,12 @@ export interface PageSession {
 export interface PageOptions {
   url: string;
   timeoutMs?: number;
-  /** Load in the CAPTCHA-solving cloud browser when one is configured (see remoteBrowserConfigured). */
-  remote?: boolean;
+  /** How to load it (see the top of this file). Default: the intercepted headless browser. */
+  via?: 'profile' | 'human' | 'remote';
 }
 
 export class BrowserError extends Error {
-  constructor(message: string, readonly reason: 'not_installed' | 'failed') { super(message); }
+  constructor(message: string, readonly reason: 'not_installed' | 'failed' | 'challenge') { super(message); }
 }
 
 const MAX_PAGES = 2; // at most two articles load at once
@@ -149,9 +155,85 @@ async function withRemotePage<T>(opts: PageOptions, fn: (s: PageSession) => Prom
   }
 }
 
+/* ── A browser with a kept profile, for sites that check for a human ── */
+const PROFILE_DIR = process.env.READER_PROFILE || path.join(import.meta.dirname, '../../data/browser-profile');
+const HUMAN_WAIT_MS = Number(process.env.READER_HUMAN_WAIT_MS) || 180_000;
+
+/** True while the page is showing a human check rather than content. A real article that merely mentions one is long. */
+const CHALLENGE = `(() => {
+  const text = document.body ? document.body.innerText : '';
+  const widget = document.querySelector('.g-recaptcha, #g-recaptcha, iframe[src*="recaptcha"], .h-captcha, iframe[src*="hcaptcha"], .cf-turnstile, iframe[src*="challenges.cloudflare.com"], #challenge-form, #cf-challenge-running');
+  if (widget && text.length < 3000) return true;
+  return text.length < 1500 && /security check|not a robot|are you (a )?human|one more step|verify you are human|unusual traffic/i.test(document.title + ' ' + text);
+})()`;
+
+/** A visible window needs a screen: always there on macOS and Windows, not on a Linux server. */
+export function canShowWindow(): boolean {
+  return process.platform === 'darwin' || process.platform === 'win32' || !!process.env.DISPLAY || !!process.env.WAYLAND_DISPLAY;
+}
+
+// One Chromium at a time may hold the profile.
+let profileBusy: Promise<unknown> = Promise.resolve();
+
+function withProfilePage<T>(opts: PageOptions, fn: (s: PageSession) => Promise<T>): Promise<T> {
+  const visible = opts.via === 'human';
+  const run = async (): Promise<T> => {
+    const { chromium } = await import('playwright');
+    let context: any;
+    try {
+      context = await chromium.launchPersistentContext(PROFILE_DIR, {
+        headless: !visible,
+        // The full browser in both cases (not the cut-down headless shell), so the profile behaves the same in each.
+        ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : { channel: 'chromium' }),
+        userAgent: BROWSER_UA,
+        viewport: visible ? null : { width: 1280, height: 900 },
+        locale: 'en-US',
+        colorScheme: 'light',
+      });
+    } catch (e: any) {
+      const msg = String(e?.message ?? e);
+      throw new BrowserError(/Executable doesn't exist|playwright install/i.test(msg) ? 'Chromium is not installed. Run `bunx playwright install chromium` (or set CHROMIUM_PATH).' : msg.split('\n')[0], 'failed');
+    }
+    try {
+      const page = context.pages()[0] ?? (await context.newPage());
+      const host = new URL(opts.url).host;
+      await page.goto(opts.url, { waitUntil: 'load', timeout: opts.timeoutMs ?? 30_000 }).catch((e: any) => {
+        if (!/Timeout/i.test(String(e?.message))) throw new BrowserError(String(e?.message ?? e).split('\n')[0], 'failed');
+      });
+      await settle(page, 4000);
+      const challenged = () => page.evaluate(CHALLENGE).catch(() => true); // mid-navigation counts as "not through yet"
+      if (await challenged()) {
+        if (!visible) throw new BrowserError(`${host} is asking for a human check`, 'challenge');
+        console.log(`[browser] ${host} is asking for a human check: pass it in the browser window that just opened (waiting up to ${Math.round(HUMAN_WAIT_MS / 1000)} s)`);
+        await page.bringToFront().catch(() => {});
+        const deadline = Date.now() + HUMAN_WAIT_MS;
+        for (;;) {
+          await sleep(1000);
+          if (page.isClosed()) throw new BrowserError(`The window for ${host}'s human check was closed`, 'challenge');
+          if (!(await challenged())) break;
+          if (Date.now() > deadline) throw new BrowserError(`Nobody passed ${host}'s human check in time`, 'challenge');
+        }
+        console.log(`[browser] ${host}: check passed`);
+        await page.waitForLoadState('load', { timeout: 15_000 }).catch(() => {});
+        await settle(page, 4000);
+      }
+      return await fn({
+        page: { evaluate: (expression) => page.evaluate(expression), content: () => page.content(), url: async () => page.url() },
+        loadSheets: async () => [],
+      });
+    } finally {
+      await context.close().catch(() => {});
+    }
+  };
+  const job = profileBusy.then(run, run);
+  profileBusy = job.catch(() => {});
+  return job;
+}
+
 /** Open `url` in a fresh headless page, run `fn` against it, and close it. */
 export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Promise<T>): Promise<T> {
-  if (opts.remote && remoteBrowserConfigured()) return withRemotePage(opts, fn);
+  if (opts.via === 'remote') return withRemotePage(opts, fn);
+  if (opts.via === 'profile' || opts.via === 'human') return withProfilePage(opts, fn);
   await acquire();
   let context: any;
   try {
@@ -245,7 +327,7 @@ export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Pro
 /** Start Chromium ahead of the first request, and say clearly at startup whether it is there. */
 export function warmBrowser(): void {
   getBrowser().then(
-    () => console.log(`  headless browser: ready${remoteBrowserConfigured() ? ' (archive.today loads through Browserbase)' : ''}`),
+    () => console.log(`  headless browser: ready${remoteBrowserConfigured() ? ' (archive.today checks are solved by Browserbase)' : ''}`),
     (e: Error) => console.warn(`  headless browser: unavailable (${e.message}) Until it is, pages are fetched directly: no scripts, default colours and fonts.`),
   );
 }
