@@ -21,7 +21,7 @@ export interface ThemeTokens {
  */
 export function deriveTheme(input: Theme | undefined): ThemeTokens {
   const theme: Theme = { ...DEFAULT_THEME, ...(input ?? {}) };
-  const bg = parseColor(theme.background, parseColor(DEFAULT_THEME.background, [251, 250, 247]));
+  const bg = parseColor(theme.background, parseColor(DEFAULT_THEME.background, [255, 255, 255]));
   let text = parseColor(theme.text, parseColor(DEFAULT_THEME.text, [28, 27, 25]));
   // A theme whose text can't be read on its background is a broken extraction: repair it.
   text = ensureContrast(text, bg, 7);

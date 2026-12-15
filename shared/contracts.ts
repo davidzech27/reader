@@ -110,7 +110,7 @@ export interface Theme {
 /** Used when extraction can't determine a theme, and as the base the site theme overrides. */
 export const DEFAULT_THEME: Theme = {
   colorScheme: 'light',
-  background: '#fbfaf7',
+  background: '#ffffff',
   text: '#1c1b19',
   link: '#1a56c4',
   bodyFont: { family: 'Georgia, "Iowan Old Style", "Times New Roman", serif', lineHeight: 1.6 },

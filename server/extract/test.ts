@@ -537,7 +537,7 @@ async function e2e(): Promise<void> {
       const doc = (await r.json()) as ReaderDocument;
       eq('archive.today: 200 / archive.today+ardia / default theme', [r.status, r.headers.get('x-reader-source'), r.headers.get('x-reader-theme')], [200, 'archive.today+ardia', 'fallback']);
       eq('archive.today: original address + snapshot link', [doc.url, doc.archived], [today, { source: 'archive.today', snapshotUrl: `${origin}/AbC12`, capturedAt: '2024-03-12T10:15:00.000Z' }]);
-      eq('archive.today: never its colours or fonts', [doc.theme.background, doc.theme.text, doc.theme.link, doc.theme.bodyFont.family], ['#fbfaf7', '#1c1b19', '#1a56c4', 'Georgia, "Iowan Old Style", "Times New Roman", serif']);
+      eq('archive.today: never its colours or fonts', [doc.theme.background, doc.theme.text, doc.theme.link, doc.theme.bodyFont.family], ['#ffffff', '#1c1b19', '#1a56c4', 'Georgia, "Iowan Old Style", "Times New Roman", serif']);
       eq('archive.today: snapshot text only, links unwrapped', [doc.title, doc.blocks.map(text), (doc.blocks[0] as any).inlines.filter((i: any) => i.href).map((i: any) => i.href)], ['Night Watch', live.blocks.map(text), [`${origin}/gone/today/a`, `${origin}/gone/today/b`]]);
 
       seen.length = 0;
