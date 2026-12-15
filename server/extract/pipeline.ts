@@ -19,7 +19,7 @@ import {
 import type { Snapshot } from './archive.ts';
 import { assetRewriter, extractArticle } from './blocks.ts';
 import type { ExtractedArticle } from './blocks.ts';
-import { BrowserError, canShowWindow, remoteBrowserConfigured, withPage } from './browser.ts';
+import { BrowserError, canShowWindow, withPage } from './browser.ts';
 import type { PageOptions } from './browser.ts';
 import { fetchPage } from './fetchPage.ts';
 import type { FetchedPage } from './fetchPage.ts';
@@ -302,12 +302,12 @@ async function fromArchives(target: URL, why: 'gone' | 'empty', timings: Record<
   // 2. archive.today. Its styling is its own, so the look comes from Wayback or the defaults.
   let t = await todayFirst;
   if (t === 'challenge') {
-    // It wants a human. Nothing else has the page, so now it is worth it: a solving service if one is set up,
-    // otherwise a window on this machine for the person to pass the check themselves (remembered afterwards).
-    const how = remoteBrowserConfigured() ? 'remote' : canShowWindow() ? 'human' : null;
+    // It wants a human. Nothing else has the page, so now it is worth it: a window on this machine for the person
+    // to pass the check themselves (remembered afterwards).
+    const how = canShowWindow() ? 'human' : null;
     if (!how) console.warn(`[extract] archive.today is asking for a human check and there is no screen to show it on`);
     t = how ? await viaToday(how).catch((e: any) => (console.warn(`[extract] archive.today copy of ${target.href} failed: ${e?.message ?? e}`), null)) : null;
-    if (!t) humanCheckPending = how === 'human' ? ' archive.today asked for a human check that nobody passed: open the page again at the computer running Reader and pass it in the window that appears.' : how ? ' archive.today asked for a human check that could not be solved.' : ' archive.today asked for a human check, and the computer running Reader has no screen to show it on.';
+    if (!t) humanCheckPending = how ? ' archive.today asked for a human check that nobody passed: open the page again at the computer running Reader and pass it in the window that appears.' : ' archive.today asked for a human check, and the computer running Reader has no screen to show it on.';
   }
   r = t as Result | null;
   if (r) {

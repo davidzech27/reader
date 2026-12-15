@@ -16,8 +16,6 @@
  *                  If the check comes up, the load fails with reason 'challenge'.
  *   via 'human'    the same profile in a visible window on this machine: the person passes the check themselves,
  *                  and the page is read once it is through.
- *   via 'remote'   with BROWSERBASE_API_KEY set, a Browserbase cloud browser, which solves the check itself.
- *                  BROWSERBASE_PROJECT_ID is only needed when the key covers several projects.
  */
 import path from 'node:path';
 import { BROWSER_UA, readCapped, safeFetch } from './net.ts';
@@ -44,7 +42,7 @@ export interface PageOptions {
   url: string;
   timeoutMs?: number;
   /** How to load it (see the top of this file). Default: the intercepted headless browser. */
-  via?: 'profile' | 'human' | 'remote';
+  via?: 'profile' | 'human';
 }
 
 export class BrowserError extends Error {
@@ -104,54 +102,6 @@ async function settle(page: any, timeoutMs: number): Promise<void> {
       lastLen = s.len;
     }
     await sleep(250);
-  }
-}
-
-/* ── Browserbase: a cloud browser that solves CAPTCHAs ── */
-const BB_API = (process.env.BROWSERBASE_API_URL || 'https://api.browserbase.com') + '/v1/sessions';
-const CAPTCHA_WAIT_MS = 45_000; // Browserbase says a solve takes up to 30 s
-
-export function remoteBrowserConfigured(): boolean { return !!process.env.BROWSERBASE_API_KEY; }
-
-async function withRemotePage<T>(opts: PageOptions, fn: (s: PageSession) => Promise<T>): Promise<T> {
-  const headers = { 'x-bb-api-key': process.env.BROWSERBASE_API_KEY!, 'content-type': 'application/json' };
-  const project = process.env.BROWSERBASE_PROJECT_ID;
-  const made = await fetch(BB_API, { method: 'POST', headers, body: JSON.stringify(project ? { projectId: project } : {}), signal: AbortSignal.timeout(30_000) });
-  if (!made.ok) throw new BrowserError(`Browserbase ${made.status}: ${(await made.text()).slice(0, 200)}`, 'failed');
-  const session = (await made.json()) as { id: string; connectUrl: string };
-  let browser: any;
-  try {
-    const { chromium } = await import('playwright');
-    browser = await chromium.connectOverCDP(session.connectUrl, { timeout: 30_000 });
-    const context = browser.contexts()[0] ?? (await browser.newContext());
-    const page = context.pages()[0] ?? (await context.newPage());
-    // Browserbase announces its CAPTCHA work on the page's console. Listen before navigating.
-    let solving = 0, lastEvent = 0;
-    page.on('console', (m: any) => {
-      const t: string = m.text();
-      if (!t.startsWith('browserbase-solving-')) return;
-      lastEvent = Date.now();
-      if (t === 'browserbase-solving-started') solving++;
-      else solving = Math.max(0, solving - 1);
-      console.log(`[browser] ${new URL(opts.url).host}: CAPTCHA ${t.slice('browserbase-solving-'.length)}`);
-    });
-    await page.goto(opts.url, { waitUntil: 'load', timeout: opts.timeoutMs ?? 30_000 }).catch((e: any) => {
-      if (!/Timeout/i.test(String(e?.message))) throw new BrowserError(String(e?.message ?? e).split('\n')[0], 'failed');
-    });
-    // Give a challenge a moment to show itself, then wait while one is being solved (a site may raise a second one).
-    const deadline = Date.now() + CAPTCHA_WAIT_MS;
-    await sleep(1500);
-    while (Date.now() < deadline && (solving > 0 || (lastEvent && Date.now() - lastEvent < 2500))) await sleep(300);
-    await page.waitForLoadState('load', { timeout: 10_000 }).catch(() => {});
-    await settle(page, 4000);
-    return await fn({
-      page: { evaluate: (expression) => page.evaluate(expression), content: () => page.content(), url: async () => page.url() },
-      loadSheets: async () => [],
-    });
-  } finally {
-    await browser?.close().catch(() => {});
-    // Release the session now rather than letting it run to its timeout.
-    await fetch(`${BB_API}/${session.id}`, { method: 'POST', headers, body: JSON.stringify({ status: 'REQUEST_RELEASE', ...(project ? { projectId: project } : {}) }), signal: AbortSignal.timeout(10_000) }).catch(() => {});
   }
 }
 
@@ -232,7 +182,6 @@ function withProfilePage<T>(opts: PageOptions, fn: (s: PageSession) => Promise<T
 
 /** Open `url` in a fresh headless page, run `fn` against it, and close it. */
 export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Promise<T>): Promise<T> {
-  if (opts.via === 'remote') return withRemotePage(opts, fn);
   if (opts.via === 'profile' || opts.via === 'human') return withProfilePage(opts, fn);
   await acquire();
   let context: any;
@@ -327,7 +276,7 @@ export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Pro
 /** Start Chromium ahead of the first request, and say clearly at startup whether it is there. */
 export function warmBrowser(): void {
   getBrowser().then(
-    () => console.log(`  headless browser: ready${remoteBrowserConfigured() ? ' (archive.today checks are solved by Browserbase)' : ''}`),
+    () => console.log('  headless browser: ready'),
     (e: Error) => console.warn(`  headless browser: unavailable (${e.message}) Until it is, pages are fetched directly: no scripts, default colours and fonts.`),
   );
 }
