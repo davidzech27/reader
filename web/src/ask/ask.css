@@ -15,11 +15,26 @@
   transition: transform 0.22s cubic-bezier(0.3, 0.7, 0.3, 1), background-color 0.15s ease, color 0.15s ease, opacity 0.2s ease;
 }
 .ask.has-sel { background: var(--rd-accent); color: var(--rd-bg); border-color: transparent; }
-.ask.is-dragging { transition: transform 0s, background-color 0.15s ease, color 0.15s ease; cursor: grabbing; will-change: transform; }
+/* Carried: a small pointer above the finger, with a caret marking the exact word. */
+.ask::before {
+  content: ""; position: absolute; left: 50%; bottom: calc(100% + 2px);
+  width: 3px; height: 28px; margin-left: -1.5px; border-radius: 2px;
+  background: var(--rd-muted); opacity: 0; transition: opacity 0.12s ease, background-color 0.12s ease;
+}
+.ask.is-dragging { transition: background-color 0.15s ease, color 0.15s ease; cursor: grabbing; will-change: transform; pointer-events: none; box-shadow: 0 2px 8px var(--rd-shadow); }
+.ask.is-dragging::before { opacity: 1; }
 .ask.is-armed { background: var(--rd-accent); color: var(--rd-bg); border-color: transparent; }
+.ask.is-armed::before { background: var(--rd-accent); }
 .ask:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: 3px; }
 .rd-root[data-mode="scrubbing"] .ask, .rd-root[data-mode="speed"] .ask { opacity: 0; pointer-events: none; }
 
 /* Selected words. Where the Highlight API paints the band (article.ask-hl), the class only marks the tap target. */
 .w.is-sel { cursor: pointer; }
 .rd-article:not(.ask-hl) .w.is-sel { background: color-mix(in srgb, var(--rd-accent) 26%, transparent); }
+/* The word the caret is on, before it locks. */
+.w.is-aim { box-shadow: inset 0 -2px 0 var(--rd-accent); }
+
+/* Selecting is not a hold: keep the reader's hold frame, card and pinned marker out of it, and leave the dock alone. */
+.rd-root.is-asking .rd-holdframe, .rd-root.is-asking .rd-card-held { opacity: 0; }
+.rd-root.is-asking .rd-marker { box-shadow: none; }
+.rd-root.is-asking[data-mode="held"]:not(.has-rate) .rd-dock { opacity: 1; transform: translateX(-50%); pointer-events: auto; }

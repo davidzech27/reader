@@ -2,8 +2,9 @@
  * "Ask Claude" button, bottom right.
  *   tap                      -> opens claude.ai with the article (and any selected passages) as the prompt,
  *                               then clears the selections
- *   press and drag           -> the button becomes a highlighter you carry to the text. Pause on a word and it
- *                               locks on; from there, everything up to where you drag is selected.
+ *   press and drag           -> the button shrinks into a pointer with a caret that rides above the finger. The word
+ *                               the caret is on is underlined; pause there and it locks on, and from there
+ *                               everything up to where you drag is selected.
  *                               Several drags add up.
  *   tap a selected passage   -> removes that passage from the selection
  */
@@ -17,10 +18,13 @@ const CLAUDE_URL = 'https://claude.ai/new?q=';
 /** Longest link we build. Long links are dropped by some browsers and servers, so the article is trimmed to fit. */
 export const MAX_URL_CHARS = 12000;
 const DRAG_SLOP = 8;
-const TIP_DY = -34; // the selecting point sits just above the button, which stays under the finger
+const SCALE = 0.6;      // the button's size while it is being carried
+const TIP_OFF = -23;    // the caret's middle, measured from the centre of the carried button
+const LIFT_TOUCH = 30;  // a finger hides what is under it: carry the button this far above
+const LIFT_MOUSE = TIP_OFF; // a mouse hides nothing: put the caret on the cursor itself
 const EDGE = 84;      // auto-scroll when the tip is this close to the top or bottom
 const EDGE_SPEED = 14;
-const DWELL_MS = 180;  // pause this long on a word to start selecting from it
+const DWELL_MS = 130;  // pause this long on a word to start selecting from it
 const DWELL_SLOP = 10;
 const FAR = 28; // travel before a press counts as a real drag (edge scrolling, swallowing the click)
 
@@ -138,29 +142,40 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
   function link(): void { btn.href = buildPrompt(doc, words, ranges).url; }
 
   /* ── drag to select ── */
-  let drag: { id: number; x0: number; y0: number; x: number; y: number; on: boolean; anchor: number | null; raf: number; ax: number; ay: number; timer: number; edging: boolean; far: boolean } | null = null;
+  let drag: { id: number; x0: number; y0: number; x: number; y: number; on: boolean; anchor: number | null; raf: number; ax: number; ay: number; timer: number; edging: boolean; far: boolean; lift: number } | null = null;
   let suppressClick = false;
 
   // The button moves exactly as far as the pointer has: it never jumps or resizes when a drag begins.
-  // Nothing moves inside the click slop; from there the offset eases up to the pointer's full travel, so there is no step.
-  function offset(): { x: number; y: number } {
-    const dx = drag!.x - drag!.x0, dy = drag!.y - drag!.y0;
-    const k = drag!.far ? 1 : Math.min(1, Math.max(0, (Math.hypot(dx, dy) - DRAG_SLOP) / (FAR - DRAG_SLOP)));
-    return { x: dx * k, y: dy * k };
+  // Nothing moves inside the click slop; from there the button eases into its carried place and size, so there is no step.
+  function ease(): number {
+    const d = drag!;
+    return d.far ? 1 : Math.min(1, Math.max(0, (Math.hypot(d.x - d.x0, d.y - d.y0) - DRAG_SLOP) / (FAR - DRAG_SLOP)));
   }
-  function centre(): { x: number; y: number } { const o = offset(); return { x: home.x + o.x, y: home.y + o.y }; }
-  function tip(): { x: number; y: number } { const c = centre(); return { x: c.x, y: c.y + TIP_DY }; }
+  function centre(): { x: number; y: number; k: number } {
+    const d = drag!, k = ease();
+    return { x: home.x + (d.x - d.x0) * k, y: home.y + (d.y - d.y0 - d.lift) * k, k };
+  }
+  function tip(): { x: number; y: number } { const c = centre(); return { x: c.x, y: c.y + TIP_OFF }; }
+  let aimed: number | null = null;
+  function aim(w: number | null): void {
+    if (w === aimed) return;
+    if (aimed != null) for (const s of spansOf(aimed)) s.classList.remove('is-aim');
+    if (w != null) for (const s of spansOf(w)) s.classList.add('is-aim');
+    aimed = w;
+  }
   function update(): void {
     if (!drag?.on) return;
     const { x, y } = tip();
     if (!drag.far && Math.hypot(drag.x - drag.x0, drag.y - drag.y0) > FAR) {
       drag.far = true;
+      root.classList.add('is-asking'); // keeps the reader's own "held" look out of it
       view.setInteractionMode('held'); // stop the page following the voice while the user is selecting
     }
-    const o = offset();
-    btn.style.transform = `translate(${o.x}px, ${o.y}px)`;
+    const c = centre();
+    btn.style.transform = `translate(${c.x - home.x}px, ${c.y - home.y}px) scale(${1 - (1 - SCALE) * c.k})`;
     if (!drag.far) return; // still a wobbling press
     if (drag.anchor == null) {
+      aim(view.wordAtPoint(x, y));
       // Not locked on yet: (re)start the dwell clock whenever the tip moves on.
       if (drag.edging || Math.hypot(x - drag.ax, y - drag.ay) > DWELL_SLOP) { drag.ax = x; drag.ay = y; clearTimeout(drag.timer); drag.timer = drag.edging ? 0 : window.setTimeout(lock, DWELL_MS); }
       return;
@@ -176,6 +191,9 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
     const w = view.wordAtPoint(x, y);
     if (w == null) return;
     drag.anchor = w;
+    aim(null);
+    live = [w, w];
+    render();
     btn.classList.add('is-armed');
     try { navigator.vibrate?.(8); } catch { /* unsupported */ }
     update();
@@ -194,7 +212,7 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
     if (drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
     const r = btn.getBoundingClientRect();
     home = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, on: false, anchor: null, raf: 0, ax: -1e9, ay: -1e9, timer: 0, edging: false, far: false };
+    drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, on: false, anchor: null, raf: 0, ax: -1e9, ay: -1e9, timer: 0, edging: false, far: false, lift: e.pointerType === 'mouse' ? LIFT_MOUSE : LIFT_TOUCH };
     suppressClick = false;
     try { btn.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
   }
@@ -222,7 +240,9 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
     if (!d.on) return;
     btn.classList.remove('is-dragging', 'is-armed');
     btn.style.transform = '';
+    aim(null);
     if (!d.far) { suppressClick = false; return; } // a press that only wobbled is still a click
+    root.classList.remove('is-asking');
     if (commit && live) ranges = mergeRanges([...ranges, live]);
     live = null;
     view.setInteractionMode('idle');
