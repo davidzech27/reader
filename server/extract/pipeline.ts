@@ -1,11 +1,11 @@
 /**
  * URL -> ReaderDocument.
  *
- *   1. The page is opened in the user's Ardia browser (background tab, their logins), its rendered DOM is
+ *   1. The page is opened in headless Chromium (see browser.ts), its rendered DOM is
  *      read back, and Readability + block conversion run on that.
  *   2. Theme: measured in that same tab on the real article elements, cached per origin + styling
  *      fingerprint so later articles built from the same template skip the measurement.
- *   3. If Ardia cannot be reached, fall back to a plain HTTP fetch with the default theme, so the app still
+ *   3. If the browser is not available, fall back to a plain HTTP fetch with the default theme, so the app still
  *      works for simple public pages.
  *   4. If the page is gone (404/410/5xx, dead host) or no longer has an article on it, the same two steps run
  *      on an archived copy (see archive.ts). The document keeps the original address and says it is archived.
@@ -19,7 +19,7 @@ import {
 import type { Snapshot } from './archive.ts';
 import { assetRewriter, extractArticle } from './blocks.ts';
 import type { ExtractedArticle } from './blocks.ts';
-import { ArdiaError, withPage } from './browser.ts';
+import { BrowserError, withPage } from './browser.ts';
 import { fetchPage } from './fetchPage.ts';
 import type { FetchedPage } from './fetchPage.ts';
 import { assertPublicHost, parseTarget, ReaderError } from './net.ts';
@@ -34,7 +34,7 @@ const MAX_DOCS = 200;
 
 export interface ExtractMeta {
   cache: 'hit' | 'miss';
-  /** 'ardia' = loaded in the user's browser; 'static' = plain-fetch fallback. An archived copy is prefixed with its archive: 'wayback+ardia'. */
+  /** 'browser' = loaded in headless Chromium; 'static' = plain-fetch fallback. An archived copy is prefixed with its archive: 'wayback+browser'. */
   source: string;
   theme: 'measured' | 'template-cache' | 'fallback';
   timings: Record<string, number>;
@@ -107,7 +107,7 @@ export function extractArchived(html: string, snap: Snapshot, target: URL, pageU
 
 /**
  * Load one page (the live one, or an archived copy of it when `via` is given) and turn it into a document.
- * Browser first; a plain fetch when Ardia cannot be reached.
+ * Browser first; a plain fetch when the browser is not available.
  */
 async function load(target: URL, timings: Record<string, number>, via?: Snapshot): Promise<Result> {
   const clock = () => {
@@ -174,8 +174,8 @@ async function load(target: URL, timings: Record<string, number>, via?: Snapshot
     });
   } catch (e: any) {
     if (e instanceof ReaderError) throw e;
-    // Ardia missing, not running, refused, or the tab failed: plain fetch still serves simple public pages.
-    if (!warned || !(e instanceof ArdiaError) || e.reason === 'failed') console.warn(`[extract] Ardia could not load ${openUrl}: ${e?.message ?? e} — falling back to a direct fetch`);
+    // Chromium missing or the page failed to load: plain fetch still serves simple public pages.
+    if (!warned || !(e instanceof BrowserError) || e.reason === 'failed') console.warn(`[extract] the browser could not load ${openUrl}: ${e?.message ?? e} — falling back to a direct fetch`);
     warned = true;
     if (via && !via.rawUrl) throw new ReaderError('fetch_failed', `${via.source} needs the browser`);
     done = clock();
@@ -207,7 +207,7 @@ async function load(target: URL, timings: Record<string, number>, via?: Snapshot
   // An archived page keeps the address the reader asked for. The site's own theme-color still counts on a
   // Wayback copy (it is the original markup); archive.today's page has none of the original <head>.
   const doc = toDocument(used ? target.href : finalUrl, found, measured ?? fallbackTheme(found.themeColor));
-  const via2 = browser ? 'ardia' : 'static';
+  const via2 = browser ? 'browser' : 'static';
   if (used) {
     doc.archived = { source: used.source, snapshotUrl: used.snapshotUrl };
     if (used.capturedAt) doc.archived.capturedAt = used.capturedAt;
