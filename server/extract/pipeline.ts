@@ -126,7 +126,8 @@ async function load(target: URL, timings: Record<string, number>, via?: Snapshot
 
   let done = clock();
   try {
-    await withPage({ url: openUrl }, async (s) => {
+    // archive.today challenges automated browsers: it goes through the CAPTCHA-solving browser when one is set up.
+    await withPage({ url: openUrl, remote: via?.source === 'archive.today' }, async (s) => {
       // The archive's toolbar and stylesheets must be gone before the page is read or measured.
       // (archive.today is not measured at all, and its header carries the capture time: left as it is.)
       if (via?.source === 'wayback') await s.page.evaluate(stripChromeExpression('wayback')).catch(() => 0);
