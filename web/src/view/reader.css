@@ -56,9 +56,6 @@
   -webkit-touch-callout: none;
   transition: transform 0.2s cubic-bezier(0.3, 0.7, 0.3, 1);
 }
-/* Scrubbing: the column steps aside so the minimap rail has the margin to itself. */
-.rd-root[data-mode="scrubbing"][data-rail="left"] .rd-article { transform: translateX(13px); }
-.rd-root[data-mode="scrubbing"][data-rail="right"] .rd-article { transform: translateX(-13px); }
 @media (min-width: 720px) { .rd-article { font-size: 1.28rem; } }
 
 /* Header */
@@ -468,44 +465,6 @@
   font-size: 0.6875rem; color: var(--rd-muted); font-variant-numeric: tabular-nums;
 }
 
-/* Scrub rail: a minimap of the whole article. The finger maps top-to-bottom onto it. */
-.rd-rail {
-  top: calc(var(--rd-safe-t) + 16px); bottom: calc(var(--rd-safe-b) + 16px);
-  width: 24px; z-index: 6;
-  opacity: 0; pointer-events: none;
-  transition: opacity 0.14s ease;
-}
-.rd-root[data-rail="right"] .rd-rail { right: calc(var(--rd-safe-r) + 6px); }
-.rd-root[data-rail="left"] .rd-rail { left: calc(var(--rd-safe-l) + 6px); }
-.rd-root[data-mode="scrubbing"][data-rail="left"] .rd-hud { left: calc(var(--rd-safe-l) + 44px); }
-.rd-root[data-mode="scrubbing"][data-rail="right"] .rd-hud { right: calc(var(--rd-safe-r) + 44px); }
-.rd-root[data-mode="scrubbing"] .rd-rail { opacity: 1; transition-duration: 0ms; }
-.rd-rail-body { position: absolute; inset: 0; border-radius: 12px; overflow: hidden; background: var(--rd-float-solid); }
-.rd-rail-map { position: absolute; left: 6px; right: 6px; top: 8px; bottom: 8px; }
-.rd-rail-map > i { position: absolute; left: 0; right: 0; border-radius: 1px; background: var(--rd-text); opacity: 0.2; }
-.rd-rail-map > i.k-heading { opacity: 0.85; }
-.rd-rail-map > i.k-image, .rd-rail-map > i.k-embed { opacity: 0.42; }
-.rd-rail-map > i.k-code, .rd-rail-map > i.k-table { opacity: 0.12; outline: 1px solid var(--rd-muted); outline-offset: -1px; }
-.rd-rail-map > i.k-quote, .rd-rail-map > i.k-listItem { left: 3px; }
-.rd-rail-map > i.k-rule { opacity: 0; }
-.rd-rail-win {
-  position: absolute; left: 2px; right: 2px; top: 8px; height: 10px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--rd-accent) 20%, transparent);
-  box-shadow: 0 0 0 1.5px var(--rd-accent);
-  will-change: transform;
-}
-.rd-rail-now {
-  position: absolute; left: 0; right: 0; top: 8px; height: 0;
-  will-change: transform;
-}
-.rd-rail-now::before {
-  content: ""; position: absolute; top: -3px; width: 6px; height: 6px; border-radius: 50%;
-  background: var(--rd-marker-edge); box-shadow: 0 0 0 1.5px var(--rd-float-solid);
-}
-.rd-root[data-rail="right"] .rd-rail-now::before { left: -3px; }
-.rd-root[data-rail="left"] .rd-rail-now::before { right: -3px; }
-
 .rd-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -517,7 +476,7 @@
 }
 
 /* ───────── Minimal mode: the page is the text. Chrome is reduced to what carries information. ─────────
-   Kept: title, progress hairline, one play/pause button, the scrub rail, the speed numeral. */
+   Kept: title, progress hairline, one play/pause button, the speed numeral. */
 .rd-site, .rd-meta, .rd-listen,
 .rd-dock-label, .rd-dock-rate,
 .rd-card-held, .rd-holdframe,

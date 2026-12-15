@@ -20,6 +20,7 @@ export interface OutlineDeps {
 
 const TAP_MS = 260;
 const TAP_SLOP = 6;
+const LEAVE_MS = 180;
 const HEAD_AT = 0.22; // where a section's first line lands, as a fraction of the viewport height
 
 async function fetchOutline(doc: ReaderDocument, onEntry: (e: OutlineEntry) => void, signal: AbortSignal): Promise<void> {
@@ -64,7 +65,11 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline 
   label.className = 'ol-label';
   label.textContent = 'Contents';
   panel.appendChild(label);
-  nav.append(ticks, panel);
+  // The wrapper spans the gap between the ticks and the card, so the pointer can cross it without the card closing.
+  const pop = document.createElement('div');
+  pop.className = 'ol-pop';
+  pop.appendChild(panel);
+  nav.append(ticks, pop);
   root.appendChild(nav);
 
   interface Item { entry: OutlineEntry; word: number; tick: HTMLElement; row: HTMLButtonElement }
@@ -200,8 +205,13 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline 
     finish(false);
     sticky = false; setOpen(false);
   }
-  const onEnter = (e: PointerEvent) => { if (e.pointerType === 'mouse') setOpen(true); };
-  const onLeave = (e: PointerEvent) => { if (e.pointerType === 'mouse' && !drag && !sticky) setOpen(false); };
+  let leaveTimer = 0;
+  const onEnter = (e: PointerEvent) => { if (e.pointerType === 'mouse') { clearTimeout(leaveTimer); setOpen(true); } };
+  const onLeave = (e: PointerEvent) => {
+    if (e.pointerType !== 'mouse') return;
+    clearTimeout(leaveTimer);
+    leaveTimer = window.setTimeout(() => { if (!drag && !sticky) setOpen(false); }, LEAVE_MS); // forgiving of a pointer that strays for a moment
+  };
   const onOutside = (e: PointerEvent) => { if (sticky && !nav.contains(e.target as Node)) { sticky = false; setOpen(false); } };
   const noScroll = (e: TouchEvent) => { if (drag?.live && e.cancelable) e.preventDefault(); };
 
@@ -236,6 +246,7 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline 
 
   return () => {
     ctl.abort();
+    clearTimeout(leaveTimer);
     unsubscribe();
     finish(false);
     document.removeEventListener('pointerdown', onOutside, true);

@@ -55,7 +55,7 @@ export const renderReader: RenderReader = (doc, words, mount) => {
   const rendered = renderArticle(doc, words, totalChars / CHARS_PER_SEC / 60);
   const { article, marker, wordSpans, wordBlock } = rendered;
 
-  const root = h('div', { class: 'rd-root', 'data-scheme': tokens.scheme, 'data-mode': 'idle', 'data-status': 'idle', 'data-hud': 'top', 'data-rail': 'right' });
+  const root = h('div', { class: 'rd-root', 'data-scheme': tokens.scheme, 'data-mode': 'idle', 'data-status': 'idle', 'data-hud': 'top' });
   for (const k in tokens.vars) root.style.setProperty(k, tokens.vars[k]);
   const style = h('style');
   style.textContent = tokens.css;
@@ -106,16 +106,9 @@ export const renderReader: RenderReader = (doc, words, mount) => {
     h('div', { class: 'rd-speed-num' }, speedNum, h('small', null, '×')), speedSub, gauge);
   const hud = h('div', { class: 'rd-chrome rd-hud', 'data-gesture': 'native', 'aria-hidden': 'true' }, cardHeld, cardScrub, cardSpeed);
 
-  // Rail
-  const railMap = h('div', { class: 'rd-rail-map' });
-  const railWin = h('div', { class: 'rd-rail-win' });
-  const railNow = h('div', { class: 'rd-rail-now' });
-  const rail = h('div', { class: 'rd-chrome rd-rail', 'data-gesture': 'native', 'aria-hidden': 'true' },
-    h('div', { class: 'rd-rail-body rd-glass' }, railMap, railWin), railNow);
-
   const live = h('div', { class: 'rd-sr', role: 'status', 'aria-live': 'polite' });
 
-  root.append(style, scroller, h('div', { class: 'rd-chrome rd-topveil', 'data-gesture': 'native' }), progress, holdFrame, rail, hud, returnBtn, dock, live);
+  root.append(style, scroller, h('div', { class: 'rd-chrome rd-topveil', 'data-gesture': 'native' }), progress, holdFrame, hud, returnBtn, dock, live);
   mount.appendChild(root);
 
   // Match the browser UI to the page while the reader is up.
@@ -382,7 +375,7 @@ export const renderReader: RenderReader = (doc, words, mount) => {
 
   /* ───────── Interaction feedback ───────── */
 
-  // Where the finger is, so the HUD and rail can stay out from under it.
+  // Where the finger is, so the HUD can stay out from under it.
   let pointerX = -1;
   let pointerY = -1;
   function placeHud(force: boolean): void {
@@ -394,7 +387,6 @@ export const renderReader: RenderReader = (doc, words, mount) => {
     if (force) root.dataset.hud = pointerY < hgt * 0.42 ? 'bottom' : 'top';
     else if (curHud === 'top' && pointerY < hgt * 0.3) root.dataset.hud = 'bottom';
     else if (curHud === 'bottom' && pointerY > hgt * 0.7) root.dataset.hud = 'top';
-    if (force) root.dataset.rail = pointerX > wid * 0.5 ? 'left' : 'right';
   }
   const onPointer = (e: PointerEvent) => {
     pointerX = e.clientX; pointerY = e.clientY;
@@ -426,10 +418,9 @@ export const renderReader: RenderReader = (doc, words, mount) => {
     paintSpeed(rate);
   }
 
-  // Rail (built lazily: only a scrub needs it)
+  // Page measurements a scrub needs (taken lazily)
   let scrubbed = false;
   let railDirty = true;
-  let railH = 0;
   let contentH = 1;
   let headingTops: number[] = [];
   function buildRail(): void {
@@ -437,27 +428,7 @@ export const renderReader: RenderReader = (doc, words, mount) => {
     const st = scroller.scrollTop;
     const top0 = scroller.getBoundingClientRect().top;
     contentH = Math.max(1, scroller.scrollHeight);
-    railH = Math.max(1, railMap.clientHeight);
-    const frag = document.createDocumentFragment();
-    const k = railH / contentH;
-    for (const el of rendered.blockEls) {
-      const r = el.getBoundingClientRect();
-      const kind = /rd-k-(\w+)/.exec(el.className)?.[1] ?? 'paragraph';
-      const bar = document.createElement('i');
-      bar.className = `k-${kind}`;
-      const y = (r.top - top0 + st) * k;
-      const hh = Math.max(kind === 'heading' ? 2 : 1, r.height * k - 1);
-      bar.style.top = `${y.toFixed(1)}px`;
-      bar.style.height = `${hh.toFixed(1)}px`;
-      frag.appendChild(bar);
-    }
-    railMap.replaceChildren(frag);
     headingTops = rendered.headings.map((hd) => hd.el.getBoundingClientRect().top - top0 + st);
-    railWin.style.height = `${Math.max(8, scroller.clientHeight * k).toFixed(1)}px`;
-    // Where the voice is.
-    const box = cur != null ? wordBox(cur) : null;
-    railNow.style.display = box ? '' : 'none';
-    if (box) railNow.style.transform = `translateY(${((box.top - top0 + st) * k).toFixed(1)}px)`;
   }
 
   let scrubRaf = 0;
@@ -467,8 +438,6 @@ export const renderReader: RenderReader = (doc, words, mount) => {
     if (mode !== 'scrubbing' || destroyed) return;
     const st = scroller.scrollTop;
     const max = Math.max(1, contentH - scroller.clientHeight);
-    const winH = parseFloat(railWin.style.height) || 8;
-    railWin.style.transform = `translateY(${((st / max) * (railH - winH)).toFixed(1)}px)`;
     const w = wordAtReadingLine();
     const frac = Math.min(1, Math.max(0, st / max));
     const lineY = st + follower.effectiveLine();
