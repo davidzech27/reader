@@ -31,6 +31,9 @@ const DWELL_MS = 130;  // pause this long on a word to start selecting from it
 const DWELL_SLOP = 10;
 const FAR = 28; // travel before a press counts as a real drag (edge scrolling, swallowing the click)
 
+/** Percent-encode the way a browser writes a link, so the length we measure is the length that is sent. */
+const enc = (t: string) => encodeURIComponent(t).replace(/['()*!]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+
 export function mergeRanges(ranges: Range[]): Range[] {
   const out: Range[] = [];
   for (const r of [...ranges].sort((a, b) => a[0] - b[0])) {
@@ -61,7 +64,7 @@ export function buildPrompt(doc: ReaderDocument, words: Word[], ranges: Range[],
     : '';
   const full = articleText(doc);
   const make = (body: string, cut: boolean) => `${head}${picks}\nArticle text${cut ? ' (cut short to fit in a link; the rest is at the URL above)' : ''}:\n\n${body}${cut ? ' […]' : ''}\n\n`;
-  const fits = (p: string) => CLAUDE_URL.length + encodeURIComponent(p).length <= maxUrl;
+  const fits = (p: string) => CLAUDE_URL.length + enc(p).length <= maxUrl;
 
   let prompt = make(full, false), truncated = false;
   if (!fits(prompt)) {
@@ -77,7 +80,7 @@ export function buildPrompt(doc: ReaderDocument, words: Word[], ranges: Range[],
     // Extremely long selections: fall back to the essentials rather than build a broken link.
     if (!fits(prompt)) prompt = `${head}${picks}`.slice(0, Math.max(200, Math.floor(maxUrl / 3)));
   }
-  return { url: CLAUDE_URL + encodeURIComponent(prompt), prompt, truncated };
+  return { url: CLAUDE_URL + enc(prompt), prompt, truncated };
 }
 
 /** Returns a detach function. */
