@@ -21,9 +21,7 @@ const CLAUDE_ORANGE = '#D97757';
 /** Longest link we build. Long links are dropped by some browsers and servers, so the article is trimmed to fit. */
 export const MAX_URL_CHARS = 12000;
 const DRAG_SLOP = 8;
-const CARET_MID = 38;    // the caret's middle sits this far above the button's centre, at full size
-const SCALE_MOUSE = 0.6; // carried by a mouse the button shrinks: the cursor hides nothing
-const SCALE_TOUCH = 1;   // under a finger it stays full size, so the caret clears the fingertip
+const CARET_MID = 38; // the caret's middle sits this far above the button's centre
 const EDGE = 84;      // auto-scroll when the tip is this close to the top or bottom
 const EDGE_SPEED = 14;
 const DWELL_MS = 130;  // pause this long on a word to start selecting from it
@@ -145,7 +143,7 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
   function link(): void { btn.href = buildPrompt(doc, words, ranges).url; }
 
   /* ── drag to select ── */
-  let drag: { id: number; x0: number; y0: number; x: number; y: number; on: boolean; anchor: number | null; raf: number; ax: number; ay: number; timer: number; edging: boolean; far: boolean; scale: number } | null = null;
+  let drag: { id: number; x0: number; y0: number; x: number; y: number; on: boolean; anchor: number | null; raf: number; ax: number; ay: number; timer: number; edging: boolean; far: boolean } | null = null;
   let suppressClick = false;
 
   // The button moves exactly as far as the pointer has: it never jumps or resizes when a drag begins.
@@ -159,7 +157,7 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
     // The button ends up centred under the pointer, wherever on it the press landed.
     return { x: home.x + (d.x - home.x) * k, y: home.y + (d.y - home.y) * k, k };
   }
-  function tip(): { x: number; y: number } { const c = centre(); return { x: c.x, y: c.y - CARET_MID * drag!.scale }; }
+  function tip(): { x: number; y: number } { const c = centre(); return { x: c.x, y: c.y - CARET_MID }; }
   let aimed: number | null = null;
   function aim(w: number | null): void {
     if (w === aimed) return;
@@ -176,7 +174,7 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
       view.setInteractionMode('held'); // stop the page following the voice while the user is selecting
     }
     const c = centre();
-    btn.style.transform = `translate(${c.x - home.x}px, ${c.y - home.y}px) scale(${1 - (1 - drag.scale) * c.k})`;
+    btn.style.transform = `translate(${c.x - home.x}px, ${c.y - home.y}px)`;
     if (!drag.far) return; // still a wobbling press
     if (drag.anchor == null) {
       aim(view.wordAtPoint(x, y));
@@ -216,7 +214,7 @@ export function attachAsk({ doc, words, view }: AskDeps): () => void {
     if (drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
     const r = btn.getBoundingClientRect();
     home = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, on: false, anchor: null, raf: 0, ax: -1e9, ay: -1e9, timer: 0, edging: false, far: false, scale: e.pointerType === 'mouse' ? SCALE_MOUSE : SCALE_TOUCH };
+    drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, on: false, anchor: null, raf: 0, ax: -1e9, ay: -1e9, timer: 0, edging: false, far: false };
     suppressClick = false;
     try { btn.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
   }

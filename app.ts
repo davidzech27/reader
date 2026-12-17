@@ -16,6 +16,7 @@ const server = Bun.serve({
   development: process.env.NODE_ENV !== 'production',
   routes: {
     '/': index,
+    '/*': index, // an article's address is the path itself: /https://example.com/post
     '/view-demo.html': viewDemo,
     '/gesture-demo.html': gestureDemo,
     '/api/*': (req, srv) => app.fetch(req, { ip: srv.requestIP(req)?.address }),

@@ -2,11 +2,11 @@
  * Reading tracker: tells the server what was opened and how far the reader got, and picks up where they left off.
  * Progress is reported every few seconds while listening, on pause, and when the page is hidden or closed.
  */
-import { isTextBlock, blockSpeechText, type Player, type ReaderDocument, type Word } from '../../../shared/contracts.ts';
+import { isTextBlock, blockSpeechText, type Player, type ReaderDocument, type Word, type ReaderView } from '../../../shared/contracts.ts';
 
 const REPORT_MS = 10_000;
 
-export function trackReading(doc: ReaderDocument, words: Word[], player: Pick<Player, 'getState' | 'subscribe' | 'seekToWord'>): () => void {
+export function trackReading(doc: ReaderDocument, words: Word[], player: Pick<Player, 'getState' | 'subscribe' | 'seekToWord'>, view?: Pick<ReaderView, 'scroller' | 'article'>): () => void {
   let sessionId: string | null = null;
   let playingSince: number | null = null; // performance.now() when listening last started
   let pendingMs = 0;                      // listened but not yet reported
@@ -52,7 +52,12 @@ export function trackReading(doc: ReaderDocument, words: Word[], player: Pick<Pl
     sessionId = j.sessionId;
     // Pick up where the reader left off, unless they have already started somewhere themselves.
     const st = player.getState();
-    if (j.resumeWord > 0 && st.status === 'idle' && st.wordIndex === 0) player.seekToWord(j.resumeWord);
+    if (j.resumeWord > 0 && st.status === 'idle' && st.wordIndex === 0) {
+      player.seekToWord(j.resumeWord);
+      // Nothing is playing yet, so the page does not follow on its own: bring that place into view.
+      const el = view?.article.querySelector(`.w[data-w="${j.resumeWord}"]`);
+      if (el && view) view.scroller.scrollTop += el.getBoundingClientRect().top - view.scroller.getBoundingClientRect().top - view.scroller.clientHeight * 0.3;
+    }
   }).catch(() => { /* history is optional: reading works without it */ });
 
   return () => {

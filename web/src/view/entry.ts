@@ -2,6 +2,9 @@ import './entry.css';
 import { DEFAULT_THEME } from '../../../shared/contracts.ts';
 import { deriveTheme } from './theme.ts';
 import { h, hostOf } from './render.ts';
+import { normalizeUrl } from '../link.ts';
+
+export { normalizeUrl };
 
 export interface EntryExample { label: string; url: string; note?: string }
 
@@ -14,7 +17,12 @@ export interface EntryOptions {
   autofocus?: boolean;
 }
 
+/** One previously read article, newest first. */
+export interface EntryHistoryItem { url: string; /** Where the row links to. */ href: string; title: string; wordCount: number; wordIndex: number; finished: boolean; lastReadAt: string }
+
 export interface EntryView {
+  /** Show what was read before, under the field (an empty list shows nothing). */
+  setHistory(items: EntryHistoryItem[]): void;
   /** Show / clear the fetching state. `url` (if given) is shown as "Fetching <host>…". */
   setLoading(loading: boolean, url?: string): void;
   /** Show an error under the field (clears loading), or clear it with null. */
@@ -22,17 +30,18 @@ export interface EntryView {
   destroy(): void;
 }
 
-/** "nytimes.com/x" → "https://nytimes.com/x"; null if it can't be an http(s) URL. */
-export function normalizeUrl(input: string): string | null {
-  let s = input.trim();
-  if (!s) return null;
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = 'https://' + s.replace(/^\/+/, '');
-  try {
-    const u = new URL(s);
-    if (!/^https?:$/.test(u.protocol)) return null;
-    if (!u.hostname.includes('.') && u.hostname !== 'localhost') return null;
-    return u.href;
-  } catch { return null; }
+/** "just now", "5 min ago", "3 h ago", "yesterday", "4 days ago", then a date. */
+function ago(iso: string, now = Date.now()): string {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return '';
+  const min = Math.round((now - t) / 60_000);
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  if (min < 24 * 60) return `${Math.round(min / 60)} h ago`;
+  const days = Math.round(min / (24 * 60));
+  if (days === 1) return 'yesterday';
+  if (days < 14) return `${days} days ago`;
+  return new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: new Date(t).getFullYear() === new Date(now).getFullYear() ? undefined : 'numeric' });
 }
 
 export function renderEntry(mount: HTMLElement, opts: EntryOptions): EntryView {
@@ -41,7 +50,7 @@ export function renderEntry(mount: HTMLElement, opts: EntryOptions): EntryView {
   for (const k in tokens.vars) root.style.setProperty(k, tokens.vars[k]);
   root.style.setProperty('--rd-danger', '#a8321f');
 
-  // Deliberately nothing but a header and a text box. Enter submits.
+  // Deliberately little: a header, a text box (Enter submits), and what was read before.
   const input = h('input', {
     class: 'rd-entry-input', type: 'text', inputmode: 'url', name: 'url', autocomplete: 'url',
     autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go',
@@ -50,7 +59,8 @@ export function renderEntry(mount: HTMLElement, opts: EntryOptions): EntryView {
   if (opts.initialUrl) input.value = opts.initialUrl;
   const status = h('p', { class: 'rd-entry-status', id: 'rd-entry-status', role: 'status', 'aria-live': 'polite' });
   const form = h('form', { class: 'rd-entry-form', novalidate: '' }, input, status);
-  root.appendChild(h('div', { class: 'rd-entry-inner' }, h('h1', { class: 'rd-entry-title' }, 'Reader'), form));
+  const list = h('ul', { class: 'rd-entry-history', 'aria-label': 'Reading history' });
+  root.appendChild(h('div', { class: 'rd-entry-inner' }, h('h1', { class: 'rd-entry-title' }, 'Reader'), form, list));
   mount.appendChild(root);
 
   let loading = false;
@@ -71,6 +81,18 @@ export function renderEntry(mount: HTMLElement, opts: EntryOptions): EntryView {
     input.focus({ preventScroll: true });
     input.select?.();
   }
+  function setHistory(items: EntryHistoryItem[]): void {
+    list.replaceChildren(...items.map((it) => {
+      const pct = it.wordCount > 0 ? Math.min(100, Math.round((it.wordIndex / it.wordCount) * 100)) : 0;
+      const progress = it.finished ? 'Finished' : pct > 0 ? `${pct}%` : 'Not started';
+      const bar = h('span', { class: 'rd-entry-bar', 'aria-hidden': 'true' }, h('i'));
+      (bar.firstElementChild as HTMLElement).style.width = `${it.finished ? 100 : pct}%`;
+      return h('li', null, h('a', { class: 'rd-entry-item', href: it.href },
+        h('span', { class: 'rd-entry-item-title' }, it.title || hostOf(it.url) || it.url),
+        h('span', { class: 'rd-entry-item-meta' }, [hostOf(it.url), progress, ago(it.lastReadAt)].filter(Boolean).join(' · ')),
+        bar));
+    }));
+  }
   function submit(): void {
     if (loading) return;
     const url = normalizeUrl(input.value);
@@ -85,5 +107,5 @@ export function renderEntry(mount: HTMLElement, opts: EntryOptions): EntryView {
   input.addEventListener('input', () => { if (root.classList.contains('is-error')) setError(null); });
   if (opts.autofocus) input.focus({ preventScroll: true });
 
-  return { setLoading, setError, destroy() { root.remove(); } };
+  return { setLoading, setError, setHistory, destroy() { root.remove(); } };
 }

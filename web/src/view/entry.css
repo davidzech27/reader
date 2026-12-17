@@ -27,3 +27,14 @@
 .rd-entry.is-error .rd-entry-input { border-bottom-color: var(--rd-danger); }
 .rd-entry-status { min-height: 1.4em; margin: 0.6rem 0 0; font-size: 0.875rem; line-height: 1.4; color: var(--rd-muted); }
 .rd-entry.is-error .rd-entry-status { color: var(--rd-danger); }
+
+/* Reading history: title, then site · progress · when, with a hairline showing how far in. */
+.rd-entry-history { list-style: none; margin: 1.5rem 0 0; padding: 0; }
+.rd-entry-item { display: block; position: relative; padding: 0.7rem 0 0.8rem; color: inherit; text-decoration: none; }
+.rd-entry-item-title { display: block; font: 400 1.0625rem/1.35 var(--rd-font-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rd-entry-item-meta { display: block; margin-top: 0.15rem; font-size: 0.8125rem; line-height: 1.4; color: var(--rd-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rd-entry-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--rd-hairline); }
+.rd-entry-bar > i { display: block; height: 100%; background: var(--rd-text); }
+.rd-entry-item:hover .rd-entry-item-title, .rd-entry-item:focus-visible .rd-entry-item-title { text-decoration: underline; text-underline-offset: 0.18em; }
+.rd-entry-item:focus-visible { outline: none; }
+.rd-entry.is-loading .rd-entry-history { display: none; }
