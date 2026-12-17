@@ -7,6 +7,8 @@
  *      fingerprint so later articles built from the same template skip the measurement.
  *   3. If the browser is not available, fall back to a plain HTTP fetch with the default theme, so the app still
  *      works for simple public pages.
+ *   0. By default the archives are asked first (Wayback and archive.today at once) and their copy is used when
+ *      there is one; the live page is the fallback. `prefer: 'live'` turns that round.
  *   4. If the page is gone (404/410/5xx, dead host) or no longer has an article on it, the same two steps run
  *      on an archived copy (see archive.ts). The document keeps the original address and says it is archived.
  */
@@ -220,6 +222,8 @@ async function load(target: URL, timings: Record<string, number>, via?: Snapshot
 /* ───────────────────────── archived copies ───────────────────────── */
 
 const ARCHIVE_BUDGET_MS = 45_000;
+/** How long the default (archive-first) mode waits for an archived copy before using the live page. */
+const ARCHIVE_FIRST_WAIT_MS = Number(process.env.READER_ARCHIVE_WAIT_MS) || 10_000;
 const NO_ARCHIVE_TTL_MS = 10 * 60_000;
 const noArchive = new Map<string, number>();
 
@@ -252,12 +256,14 @@ async function themeFromWayback(wb: Snapshot, article: ExtractedArticle): Promis
   }
 }
 
-async function fromArchives(target: URL, why: 'gone' | 'empty', timings: Record<string, number>): Promise<Result | null> {
+/** `allowHuman: false` never opens a window for archive.today's human check (used while the live page is still an option). */
+async function fromArchives(target: URL, why: 'gone' | 'empty', timings: Record<string, number>, allowHuman = true): Promise<Result | null> {
   const key = cacheKey(target);
   if ((noArchive.get(key) ?? 0) > Date.now()) return null;
   const t0 = performance.now();
   const deadline = Date.now() + ARCHIVE_BUDGET_MS;
   const tried = new Set<string>();
+  let checkSkipped = false;
   const attempt = async (snap: Snapshot): Promise<Result | null> => {
     if (Date.now() > deadline || tried.has(snap.openUrl)) return null;
     tried.add(snap.openUrl);
@@ -270,7 +276,7 @@ async function fromArchives(target: URL, why: 'gone' | 'empty', timings: Record<
   };
   const finish = (r: Result | null) => {
     timings.archive = Math.round(performance.now() - t0);
-    if (!r && !humanCheckPending) { // an unpassed human check is worth retrying straight away
+    if (!r && !humanCheckPending && !checkSkipped) { // an unpassed human check is worth retrying straight away
       if (noArchive.size > 500) noArchive.clear();
       noArchive.set(key, Date.now() + NO_ARCHIVE_TTL_MS);
     }
@@ -301,7 +307,10 @@ async function fromArchives(target: URL, why: 'gone' | 'empty', timings: Record<
 
   // 2. archive.today. Its styling is its own, so the look comes from Wayback or the defaults.
   let t = await todayFirst;
-  if (t === 'challenge') {
+  if (t === 'challenge' && !allowHuman) {
+    checkSkipped = true;
+    t = null;
+  } else if (t === 'challenge') {
     // It wants a human. Nothing else has the page, so now it is worth it: a window on this machine for the person
     // to pass the check themselves (remembered afterwards).
     const how = canShowWindow() ? 'human' : null;
@@ -322,16 +331,34 @@ async function fromArchives(target: URL, why: 'gone' | 'empty', timings: Record<
 /** Set when the last archive.today attempt stopped at an unpassed human check (for the error message). */
 let humanCheckPending = '';
 
-async function run(target: URL, archivedOnly = false): Promise<Result> {
+export type Prefer = 'archive' | 'live' | 'archive-only';
+
+/**
+ *   archive       (default) the archived copy when an archive has one, otherwise the live page
+ *   live          the live page, and the archives only if it is gone or has no article on it
+ *   archive-only  the archived copy or nothing
+ */
+async function run(target: URL, prefer: Prefer = 'archive'): Promise<Result> {
   const timings: Record<string, number> = {};
-  if (archivedOnly) {
-    // Asked for the archived copy outright (a parked domain or a rewritten page still answers 200).
+  if (prefer === 'archive-only') {
     const archived = await fromArchives(target, 'gone', timings);
     if (archived) return archived;
     throw new ReaderError('not_article', 'No archived copy of this page could be loaded');
   }
+  let live: Promise<Result> | null = null;
+  if (prefer === 'archive') {
+    // The live page loads alongside, so falling back to it costs no extra time, and the archives get a limited
+    // wait. With the live page still an option, archive.today's human check is not worth a window yet.
+    live = load(target, {});
+    live.catch(() => {});
+    const archived = await Promise.race([
+      fromArchives(target, 'gone', timings, false).catch((ae) => (console.warn(`[extract] archives failed: ${ae?.message ?? ae}`), null)),
+      new Promise<null>((r) => setTimeout(r, ARCHIVE_FIRST_WAIT_MS, null)),
+    ]);
+    if (archived) return archived;
+  }
   try {
-    return await load(target, timings);
+    return await (live ?? load(target, timings));
   } catch (e) {
     const why = archivable(e);
     if (!why) throw e;
@@ -348,10 +375,11 @@ async function run(target: URL, archivedOnly = false): Promise<Result> {
  * `fresh` skips the caches. `archived` skips the live page and loads the best archived copy instead (for pages
  * that still answer but no longer say what they used to).
  */
-export async function extract(rawUrl: string, opts: { fresh?: boolean; archived?: boolean } = {}): Promise<{ doc: ReaderDocument; meta: ExtractMeta }> {
+export async function extract(rawUrl: string, opts: { fresh?: boolean; prefer?: Prefer } = {}): Promise<{ doc: ReaderDocument; meta: ExtractMeta }> {
   const target = parseTarget(rawUrl);
   await assertPublicHost(target);
-  const key = (opts.archived ? 'archived:' : '') + cacheKey(target);
+  const prefer = opts.prefer ?? 'archive';
+  const key = `${prefer}:${cacheKey(target)}`;
 
   if (opts.fresh) {
     docCache.delete(key);
@@ -363,7 +391,7 @@ export async function extract(rawUrl: string, opts: { fresh?: boolean; archived?
 
   let job = inflight.get(key);
   if (!job) {
-    job = run(target, opts.archived).finally(() => inflight.delete(key));
+    job = run(target, prefer).finally(() => inflight.delete(key));
     inflight.set(key, job);
   }
   const result = await job;

@@ -1,6 +1,6 @@
 /**
  * Integration: entry screen -> /api/extract -> view + player + gestures.
- * The article URL lives in ?url= so reload and the back button work; ?scrub=N sets the scrub gain; ?archived=1 reads the archived copy.
+ * The article URL lives in ?url= so reload and the back button work; ?scrub=N sets the scrub gain; ?live=1 reads the live page instead of the archived copy.
  */
 import { tokenize, type ApiError, type ReaderDocument, type VoiceRef } from '../../shared/contracts.ts';
 import { renderEntry, renderReader, TOGGLE_EVENT } from './view/index.ts';
@@ -21,8 +21,9 @@ function savedRate(): number | undefined {
 }
 
 async function extract(url: string): Promise<ReaderDocument> {
-  // ?archived=1 reads the archived copy even when the page still answers.
-  const archived = new URLSearchParams(location.search).get('archived') === '1' ? '&archived=1' : '';
+  // The archived copy is read when there is one. ?live=1 reads the live page instead; ?archived=1 never falls back to it.
+  const q = new URLSearchParams(location.search);
+  const archived = q.get('live') === '1' ? '&live=1' : q.get('archived') === '1' ? '&archived=1' : '';
   const r = await fetch('/api/extract?url=' + encodeURIComponent(url) + archived);
   const j = await r.json().catch(() => null);
   if (!r.ok || !j || 'error' in j) throw new Error((j as ApiError | null)?.error?.message || `Could not load that page (${r.status}).`);

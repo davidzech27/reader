@@ -513,7 +513,13 @@ async function e2e(): Promise<void> {
 
     console.log('e2e: archived copies (the fixture server plays the archives)');
     {
-      check('the archives were not consulted for pages that loaded', !seen.some((x) => /wayback|\/web\/|newest|cdx/.test(x)), seen.filter((x) => /wayback|\/web\/|newest|cdx/.test(x)));
+      const archiveHits = () => seen.filter((x) => /wayback|\/web\/|newest|cdx/.test(x));
+      check('by default the archives are asked first, even for pages that load', archiveHits().length > 0, archiveHits());
+      seen.length = 0;
+      const lv = await app.request(`/api/extract?live=1&url=${encodeURIComponent(`${origin}/article.html`)}`);
+      eq('live=1: 200 from the live page', [lv.status, lv.headers.get('x-reader-source')], [200, 'browser']);
+      check('live=1: the archives are not consulted for a page that loads', archiveHits().length === 0, archiveHits());
+      await lv.body?.cancel();
       const live = (await (await api('/api/extract', `${origin}/themed.html`)).json()) as ReaderDocument;
       const strip = (t: any) => ({ ...t, fontFaces: t.fontFaces.map((f: any) => ({ ...f, src: '' })) });
       for (const [label, path] of [['if_ replay', '/gone/themed.html'], ['replay with the toolbar and a hostile archive stylesheet left in', '/gone/hostile/themed.html']] as const) {
