@@ -14,6 +14,8 @@ export interface PlayerOptions {
   /** How many upcoming segments (sentences) to synthesize ahead of the playhead. */
   prefetch?: number;
   initialRate?: number;
+  /** Play through this element instead of a new one (see createPlayer). */
+  audio?: HTMLAudioElement;
 }
 
 interface Segment { text: string; firstWord: number; wordCount: number }
@@ -63,7 +65,11 @@ export function createPlayer(doc: ReaderDocument, words: Word[], opts: PlayerOpt
   }
   const segOfWord = (i: number) => segOf[i];
 
-  const audio = new Audio();
+  // One element can be handed from player to player (opts.audio): on iOS an element that has played inside a user
+  // gesture stays allowed to play, a new one is not.
+  const audio = opts.audio ?? new Audio();
+  const off = new AbortController();
+  const on = (type: string, fn: () => void) => audio.addEventListener(type, fn, { signal: off.signal });
   audio.preload = 'auto';
   (audio as any).preservesPitch = true; (audio as any).webkitPreservesPitch = true;
 
@@ -138,14 +144,14 @@ export function createPlayer(doc: ReaderDocument, words: Word[], opts: PlayerOpt
     raf = requestAnimationFrame(tick);
   }
 
-  audio.addEventListener('playing', () => { if (audio.src === SILENCE) return; set({ status: 'playing' }); if (!raf) raf = requestAnimationFrame(tick); });
-  audio.addEventListener('waiting', () => { if (wantPlaying && audio.src !== SILENCE) set({ status: 'loading' }); });
-  audio.addEventListener('ended', () => {
+  on('playing', () => { if (audio.src === SILENCE) return; set({ status: 'playing' }); if (!raf) raf = requestAnimationFrame(tick); });
+  on('waiting', () => { if (wantPlaying && audio.src !== SILENCE) set({ status: 'loading' }); });
+  on('ended', () => {
     if (audio.src === SILENCE || loaded < 0) return;
     if (loaded + 1 < segments.length) void load(loaded + 1, segments[loaded + 1].firstWord);
     else { wantPlaying = false; set({ status: 'ended' }); }
   });
-  audio.addEventListener('error', () => { if (audio.src !== SILENCE && wantPlaying) fail(new Error('Audio could not be played.')); });
+  on('error', () => { if (audio.src !== SILENCE && wantPlaying) fail(new Error('Audio could not be played.')); });
 
   return {
     getState: () => state,
@@ -176,7 +182,7 @@ export function createPlayer(doc: ReaderDocument, words: Word[], opts: PlayerOpt
     setRate(rate: number) { set({ rate: clampRate(rate) }); applyRate(); },
     subscribe(l) { listeners.add(l); return () => listeners.delete(l); },
     destroy() {
-      destroyed = true; wantPlaying = false; audio.pause(); audio.removeAttribute('src'); cancelAnimationFrame(raf); listeners.clear();
+      destroyed = true; wantPlaying = false; off.abort(); audio.pause(); audio.removeAttribute('src'); cancelAnimationFrame(raf); listeners.clear();
       for (const e of clips.values()) { if (!e.done) e.ctl.abort(); e.promise.then((c) => URL.revokeObjectURL(c.url)).catch(() => {}); }
     },
   };

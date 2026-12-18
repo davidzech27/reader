@@ -77,10 +77,10 @@ export const VIA: 'api' | 'claude-code' =
     : process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN ? 'api' : 'claude-code';
 
 /** Run `claude -p` with no tools and read its streamed text. OUTLINE_CLAUDE_MODEL picks the model (default: Claude Code's own). */
-function viaClaudeCode(req: OutlineRequest, emit: (e: OutlineEntry) => void, signal: AbortSignal): Promise<void> {
-  const parser = lineParser(req.items, emit);
+function viaClaudeCode(system: string, user: string, onText: (t: string) => void, signal: AbortSignal): Promise<void> {
+  const parser = { push: onText };
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-    '--system-prompt', SYSTEM, '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--effort', 'low'];
+    '--system-prompt', system, '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--effort', 'low'];
   if (process.env.OUTLINE_CLAUDE_MODEL) args.push('--model', process.env.OUTLINE_CLAUDE_MODEL);
   return new Promise((resolve, reject) => {
     const child = spawn(process.env.CLAUDE_BIN || 'claude', args, { stdio: ['pipe', 'pipe', 'pipe'], signal });
@@ -99,43 +99,55 @@ function viaClaudeCode(req: OutlineRequest, emit: (e: OutlineEntry) => void, sig
     child.stderr.on('data', (d: Buffer) => { err = (err + d.toString('utf8')).slice(-600); });
     child.on('error', (e: NodeJS.ErrnoException) => reject(e.code === 'ENOENT' ? new Error('The outline is set to use Claude Code, but the `claude` command was not found. Install Claude Code, or set ANTHROPIC_API_KEY.') : e));
     child.on('close', (code) => {
-      take(buf); parser.end();
+      take(buf);
       if (failure || code) reject(new Error(`Claude Code: ${failure || err.trim() || `exited with code ${code}`}`)); else resolve();
     });
     child.stdin.on('error', () => { /* the process went away; 'close' reports it */ });
-    child.stdin.end(prompt(req));
+    child.stdin.end(user);
   });
 }
 
-async function generate(req: OutlineRequest, emit: (e: OutlineEntry) => void, signal: AbortSignal): Promise<void> {
-  if (VIA === 'claude-code') return viaClaudeCode(req, emit, signal);
+/**
+ * Send one prompt to Claude and stream the reply's text to onText. Shared by everything that asks Claude about an
+ * article (the outline, the condensed levels). `what` names the job in the refusal message.
+ */
+export async function streamClaude(system: string, user: string, onText: (t: string) => void, signal: AbortSignal, what = 'outline'): Promise<void> {
+  if (VIA === 'claude-code') return viaClaudeCode(system, user, onText, signal);
   try {
-    await run(req, emit, signal, true);
+    await run(system, user, onText, signal, true, what);
   } catch (e) {
-    // Some accounts and platforms don't have the server-side fallback beta: the outline doesn't depend on it.
+    // Some accounts and platforms don't have the server-side fallback beta: nothing here depends on it.
     if (!(e instanceof Anthropic.BadRequestError) && !(e instanceof Anthropic.PermissionDeniedError)) throw e;
-    console.warn(`[outline] retrying without the fallback beta: ${e.message}`);
-    await run(req, emit, signal, false);
+    console.warn(`[${what}] retrying without the fallback beta: ${e.message}`);
+    await run(system, user, onText, signal, false, what);
   }
 }
 
-async function run(req: OutlineRequest, emit: (e: OutlineEntry) => void, signal: AbortSignal, withFallback: boolean): Promise<void> {
-  const parser = lineParser(req.items, emit);
+async function run(system: string, user: string, onText: (t: string) => void, signal: AbortSignal, withFallback: boolean, what: string): Promise<void> {
   const stream = client.beta.messages.stream({
     model: MODEL,
     max_tokens: 32000,
-    output_config: { effort: 'low' }, // an outline should start appearing quickly
+    output_config: { effort: 'low' }, // it should start appearing quickly
     ...(withFallback ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
-    system: SYSTEM,
-    messages: [{ role: 'user', content: prompt(req) }],
+    system,
+    messages: [{ role: 'user', content: user }],
   }, { signal });
   for await (const event of stream) {
-    if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') parser.push(event.delta.text);
+    if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') onText(event.delta.text);
   }
   const final = await stream.finalMessage();
-  if (final.stop_reason === 'refusal') throw new Error('Claude declined to outline this page.');
+  if (final.stop_reason === 'refusal') throw new Error(`Claude declined to ${what === 'outline' ? 'outline' : 'condense'} this page.`);
+}
+
+async function generate(req: OutlineRequest, emit: (e: OutlineEntry) => void, signal: AbortSignal): Promise<void> {
+  const parser = lineParser(req.items, emit);
+  await streamClaude(SYSTEM, prompt(req), (t) => parser.push(t), signal);
   parser.end();
 }
+
+/** Which model answers, for cache keys. */
+export const MODEL_KEY = VIA === 'api' ? MODEL : `claude-code:${process.env.OUTLINE_CLAUDE_MODEL ?? ''}`;
+export { describe as describeClaudeError };
 
 export const outline = new Hono();
 outline.post('/api/outline', async (c) => {
@@ -146,7 +158,7 @@ outline.post('/api/outline', async (c) => {
   }
   if (req.items.reduce((n, it) => n + it.text.length, 0) > MAX_CHARS) return c.json({ error: { code: 'internal', message: 'Article too long to outline.' } }, 413);
 
-  const hash = createHash('sha256').update(JSON.stringify([VERSION, VIA === 'api' ? MODEL : `claude-code:${process.env.OUTLINE_CLAUDE_MODEL ?? ''}`, req.title, req.items.map((it) => [it.id, it.kind, it.level, it.text])])).digest('hex');
+  const hash = createHash('sha256').update(JSON.stringify([VERSION, MODEL_KEY, req.title, req.items.map((it) => [it.id, it.kind, it.level, it.text])])).digest('hex');
   const file = path.join(CACHE_DIR, hash + '.json');
   const signal = c.req.raw.signal;
   const enc = new TextEncoder();

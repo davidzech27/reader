@@ -13,7 +13,7 @@ function rig(startPlaying = true) {
     for (const a of actions) {
       if (a.type === 'play') playing = true;
       if (a.type === 'pause') playing = false;
-      log.push(a.type === 'mode' ? `mode:${a.mode}` : a.type);
+      log.push(a.type === 'mode' ? `mode:${a.mode}` : a.type === 'swipe' ? `swipe:${a.dir}` : a.type);
     }
   };
   const send = (ev: Record<string, unknown>) => {
@@ -213,4 +213,44 @@ test('browser stole the scroll after activation: abort cleanly', () => {
   assert.equal(r.pd, false);
   r.up(500);
   assert.equal(r.m.phase, 'idle');
+});
+
+test('sideways swipe: ours once it is clearly sideways, reported on release with its direction', () => {
+  const r = rig(true);
+  r.down(0);
+  r.move(16, 85, 302);
+  assert.equal(r.m.phase, 'swipe');
+  assert.equal(r.pd, true, 'cannot turn into a scroll halfway');
+  r.move(40, 20, 310);
+  r.up(60, 20, 310);
+  assert.deepEqual(r.take(), ['timer', 'clearTimer', 'capture', 'release', 'swipe:1']);
+  assert.equal(r.playing, true, 'a swipe is not a tap');
+  r.down(1000); r.move(1016, 120, 300); r.up(1060, 190, 296);
+  assert.deepEqual(r.take().slice(-1), ['swipe:-1']);
+});
+
+test('sideways swipe: too short, drifting off sideways, cancelled, or not allowed is nothing', () => {
+  const short = rig(true);
+  short.down(0); short.move(16, 85, 300); short.up(60, 70, 300);
+  assert.ok(!short.take().some((a) => a.startsWith('swipe')));
+  assert.equal(short.playing, true);
+
+  const diagonal = rig(true);
+  diagonal.down(0); diagonal.move(16, 85, 302); diagonal.up(80, 30, 420);
+  assert.ok(!diagonal.take().some((a) => a.startsWith('swipe')));
+
+  const cancelled = rig(true);
+  cancelled.down(0); cancelled.move(16, 85, 300); cancelled.move(30, 10, 300);
+  cancelled.send({ type: 'cancel', id: 1, t: 40 });
+  assert.deepEqual(cancelled.take().slice(-1), ['release']);
+
+  const edge = rig(true);
+  edge.down(0, 100, 300, { noSwipe: true }); edge.move(16, 60, 300);
+  assert.equal(edge.m.phase, 'native');
+});
+
+test('a mostly vertical move is still a native scroll', () => {
+  const r = rig(true);
+  r.down(0); r.move(16, 108, 320);
+  assert.equal(r.m.phase, 'native');
 });

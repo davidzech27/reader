@@ -297,10 +297,13 @@ export interface Player {
  *                                          paused it plays while dragging, so the change is heard.
  *   release                             -> keep the rate, setRatePreview(null); playback as before the hold.
  *   single tap                          -> toggle play/pause (links/embeds keep their own tap behaviour).
+ *   sideways swipe                      -> onSwipe(1) when the finger went left, onSwipe(-1) when it went right.
+ *                                          Not from the screen edges, nor inside anything that scrolls sideways.
  */
 export interface GestureDeps {
   view: ReaderView;
   player: Pick<Player, 'getState' | 'play' | 'pause' | 'seekToWord' | 'setRate'>;
+  onSwipe?: (dir: 1 | -1) => void;
 }
 /** Returns a detach function. */
 export type AttachGestures = (deps: GestureDeps) => () => void;

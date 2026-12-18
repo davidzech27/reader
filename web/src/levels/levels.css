@@ -1,0 +1,27 @@
+/* Which level of the article is showing: three dots and a name, top centre. */
+.lv {
+  --lv-faint: color-mix(in srgb, var(--rd-muted) 45%, var(--rd-bg));
+  position: absolute; z-index: 6;
+  top: calc(var(--rd-safe-t) + 10px); left: 50%;
+  max-width: calc(100% - 32px); box-sizing: border-box;
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 12px 5px 10px;
+  border: 1px solid var(--rd-hairline); border-radius: 999px;
+  background: var(--rd-float-solid); color: var(--rd-muted);
+  font: 500 12px/16px var(--rd-font-ui); white-space: nowrap;
+  box-shadow: 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+  opacity: 0; transform: translate(-50%, -4px);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+  pointer-events: none;
+  -webkit-user-select: none; user-select: none;
+}
+.lv.is-on { opacity: 1; transform: translate(-50%, 0); }
+.lv > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.lv-dots { flex: none; display: flex; gap: 4px; }
+.lv-dots > i { width: 5px; height: 5px; border-radius: 50%; background: var(--lv-faint); transition: background-color 0.2s ease; }
+.lv-dots > i.is-at { background: var(--rd-text); }
+.lv.is-busy .lv-dots > i.is-at { animation: lv-pulse 0.9s ease-in-out infinite alternate; }
+.lv.is-error { color: var(--rd-danger, #a8321f); white-space: normal; }
+/* Out of the way of the speed readout. */
+.rd-root[data-mode="speed"] .lv { opacity: 0; }
+@keyframes lv-pulse { from { opacity: 0.25; } to { opacity: 1; } }

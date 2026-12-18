@@ -7,12 +7,13 @@
  *   idle       no finger down
  *   pending    one finger down, not yet classified (tap? hold? native scroll?)
  *   native     the browser (or an interactive element) owns this touch sequence; we wait for all-up
+ *   swipe      finger moving sideways: a level change on release; we own the touch sequence
  *   speed      finger held still, then dragged: adjusting rate. Playback is never interrupted; we own the touch sequence
  */
 
 import type { InteractionMode } from '../../../shared/contracts.ts';
 
-export type Phase = 'idle' | 'pending' | 'native' | 'speed';
+export type Phase = 'idle' | 'pending' | 'native' | 'swipe' | 'speed';
 
 export interface RecognizerConfig {
   /** Stillness needed before a touch becomes the speed gesture. */
@@ -21,12 +22,18 @@ export interface RecognizerConfig {
   holdSlop: number;
   /** Drift (px) from the hold point that counts as a deliberate drag (paused playback starts, to make the change audible). */
   dragSlop: number;
+  /** Sideways travel (px) a swipe needs by the time the finger lifts. */
+  swipeMin: number;
+  /** A swipe is at least this many times wider than tall, when it starts and when it ends. */
+  swipeRatio: number;
 }
 
 export const DEFAULT_CONFIG: RecognizerConfig = {
   holdMs: 250,
   holdSlop: 8,
   dragSlop: 10,
+  swipeMin: 56,
+  swipeRatio: 1.5,
 };
 
 interface Base {
@@ -43,6 +50,8 @@ export type GestureEvent =
       interactive?: boolean;
       /** Touch landed while a momentum scroll was still running (it stops the fling; not a tap, not a hold). */
       flingCatch?: boolean;
+      /** This touch may not become a sideways swipe (screen edge, inside something that scrolls sideways, nothing to swipe to). */
+      noSwipe?: boolean;
     })
   | (Base & {
       type: 'move'; id: number; x: number; y: number;
@@ -66,6 +75,8 @@ export type GestureAction =
   | { type: 'capture' }
   | { type: 'release' }
   | { type: 'haptic'; kind: 'hold' | 'speed' }
+  /** A sideways swipe ended. dir 1: the finger went left (next level); -1: right (previous level). */
+  | { type: 'swipe'; dir: 1 | -1 }
   | { type: 'rateStart'; x: number; y: number; t: number }
   | { type: 'rateMove'; x: number; y: number; t: number }
   | { type: 'rateEnd' };
@@ -88,6 +99,7 @@ export class GestureRecognizer {
   private deadline: number | null = null;
   /** Was playing before the gesture: what release goes back to. */
   private dragged = false;
+  private canSwipe = false;
   private resume = false;
   /** Finger position when the gesture activated. */
   private holdY = 0;
@@ -101,7 +113,7 @@ export class GestureRecognizer {
   get activeIds(): number[] { return [...this.ids]; }
   get primaryId(): number | null { return this.primary; }
   /** True while we own the touch sequence. */
-  get captured(): boolean { return this._phase === 'speed'; }
+  get captured(): boolean { return this._phase === 'speed' || this._phase === 'swipe'; }
 
   feed(ev: GestureEvent): FeedResult {
     const out: GestureAction[] = [];
@@ -121,6 +133,7 @@ export class GestureRecognizer {
             break;
           }
           this.primary = ev.id;
+          this.canSwipe = !ev.noSwipe;
           this.x0 = this.lastX = ev.x;
           this.y0 = this.lastY = ev.y;
           this.deadline = ev.t + this.cfg.holdMs;
@@ -142,8 +155,15 @@ export class GestureRecognizer {
         this.lastX = ev.x;
         this.lastY = ev.y;
         if (this._phase === 'pending') {
-          if (!cancelable || Math.hypot(ev.x - this.x0, ev.y - this.y0) > this.cfg.holdSlop) {
-            this.toNative(out); // a moving finger is an ordinary native scroll
+          if (!cancelable) this.toNative(out);
+          else if (Math.hypot(ev.x - this.x0, ev.y - this.y0) > this.cfg.holdSlop) {
+            if (this.canSwipe && Math.abs(ev.x - this.x0) > this.cfg.swipeRatio * Math.abs(ev.y - this.y0)) {
+              // Sideways: ours from here on, so it cannot turn into a scroll halfway through.
+              this.clearTimer(out);
+              this._phase = 'swipe';
+              out.push({ type: 'capture' });
+              pd = true;
+            } else this.toNative(out); // a finger moving up or down is an ordinary native scroll
           }
         } else if (this.captured) {
           if (!cancelable) {
@@ -154,6 +174,7 @@ export class GestureRecognizer {
             break;
           }
           pd = true;
+          if (this._phase === 'swipe') break;
           if (!this.dragged && Math.hypot(ev.x - this.holdX, ev.y - this.holdY) > this.cfg.dragSlop) {
             this.dragged = true;
             if (!ev.playing) out.push({ type: 'play' }); // paused: play while the speed is chosen, so it is heard
@@ -170,6 +191,7 @@ export class GestureRecognizer {
           if (this._phase === 'native' && this.ids.size === 0) this._phase = 'idle';
           break;
         }
+        this.lastX = ev.x; this.lastY = ev.y;
         if (this._phase === 'pending') {
           // A tap.
           this.clearTimer(out);
@@ -224,7 +246,13 @@ export class GestureRecognizer {
   }
 
   /** End the gesture. The speed stays; playback goes back to what it was before. */
-  private finish(out: GestureAction[], _released: boolean): void {
+  private finish(out: GestureAction[], released: boolean): void {
+    if (this._phase === 'swipe') {
+      out.push({ type: 'release' });
+      const dx = this.lastX - this.x0, dy = this.lastY - this.y0;
+      if (released && Math.abs(dx) >= this.cfg.swipeMin && Math.abs(dx) > this.cfg.swipeRatio * Math.abs(dy)) out.push({ type: 'swipe', dir: dx < 0 ? 1 : -1 });
+      return;
+    }
     out.push({ type: 'rateEnd' });
     out.push({ type: 'mode', mode: 'idle' });
     out.push({ type: 'release' });

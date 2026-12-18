@@ -136,6 +136,7 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
           scroller.removeAttribute('data-rg-lock');
           break;
         case 'haptic': haptic(a.kind === 'hold' ? 12 : 18); break;
+        case 'swipe': deps.onSwipe?.(a.dir); break;
         case 'rateStart':
           lastRate = player.getState().rate;
           rateMapper = new RateMapper(lastRate, a.y, rateOpts);
@@ -198,6 +199,16 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
   const interactive = (t: EventTarget | null): boolean =>
     t instanceof win.Element && t.closest(INTERACTIVE_SELECTOR) !== null;
 
+  /** Sideways swipes are left alone at the screen edges (the browser's back gesture) and inside anything that scrolls sideways. */
+  const EDGE = 24;
+  function noSwipe(t: EventTarget | null, x: number): boolean {
+    if (!deps.onSwipe || x < EDGE || x > win.innerWidth - EDGE) return true;
+    for (let el = t instanceof win.Element ? t : null; el && el !== scroller && el !== doc.body; el = el.parentElement) {
+      if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(win.getComputedStyle(el).overflowX)) return true;
+    }
+    return false;
+  }
+
   let suppressClickUntil = 0;
 
   function onTouchStart(e: TouchEvent): void {
@@ -213,7 +224,7 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
     for (const t of Array.from(e.changedTouches)) {
       feed({
         type: 'down', id: t.identifier, x: t.clientX, y: t.clientY, t: ts(e), playing: playing(),
-        interactive: interactive(t.target), flingCatch: caught,
+        interactive: interactive(t.target), flingCatch: caught, noSwipe: noSwipe(t.target, t.clientX),
       });
     }
   }
@@ -265,7 +276,7 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
     win.addEventListener('pointercancel', onPointerCancel);
     feed({
       type: 'down', id: MOUSE_ID, x: e.clientX, y: e.clientY, t: ts(e), playing: playing(),
-      interactive: interactive(e.target),
+      interactive: interactive(e.target), noSwipe: noSwipe(e.target, e.clientX),
     });
   }
 

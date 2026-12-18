@@ -2,13 +2,14 @@
  * Integration: entry screen -> /api/extract -> view + player + gestures.
  * The article URL is the page's own path (see link.ts) so reload and the back button work; ?live=1 reads the live page instead of the archived copy.
  */
-import { tokenize, type ApiError, type ReaderDocument, type VoiceRef } from '../../shared/contracts.ts';
+import { tokenize, type ApiError, type Player, type PlayerState, type ReaderDocument, type ReaderView, type VoiceRef } from '../../shared/contracts.ts';
 import { renderEntry, renderReader, TOGGLE_EVENT } from './view/index.ts';
 import { createPlayer } from './player/index.ts';
 import { attachGesturesWith } from './gestures/index.ts';
 import { attachOutline } from './outline/index.ts';
 import { attachAsk } from './ask/index.ts';
 import { trackReading } from './history/index.ts';
+import { buildLevel, createLevelIndicator, fetchLevel, fullLevel, LEVELS, type Level, type ShortLevel } from './levels/index.ts';
 import { linkFor, readLocation } from './link.ts';
 
 const VOICE: VoiceRef = { provider: 'cartesia', voiceId: '25d7abcb-4d6d-4aca-adce-8a1c85620c8b', model: 'sonic-3' }; // Jessica — the user's pick from the blind ranker
@@ -33,27 +34,100 @@ async function extract(url: string): Promise<ReaderDocument> {
   return j as ReaderDocument;
 }
 
-function open(doc: ReaderDocument) {
-  const words = tokenize(doc);
-  document.title = doc.title ? `${doc.title} · Reader` : 'Reader';
-  const view = renderReader(doc, words, mount);
-  const player = createPlayer(doc, words, { voice: VOICE, initialRate: savedRate() });
-  let lastRate = player.getState().rate;
-  view.setPlayerState(player.getState());
-  player.subscribe((s) => {
-    view.setPlayerState(s);
-    view.setCurrentWord(s.status === 'idle' ? null : s.wordIndex);
-    if (s.rate !== lastRate) { lastRate = s.rate; try { localStorage.setItem(RATE_KEY, String(s.rate)); } catch { /* optional */ } }
-  });
-  attachGesturesWith({ view, player });
-  attachOutline({ doc, words, view, player });
-  attachAsk({ doc, words, view });
-  trackReading(doc, words, player, view);
+/**
+ * The reader for one article. A sideways swipe (or the left/right arrow keys) moves between the full text and the
+ * shorter levels; each level gets its own view and player, the place in the article carries across, and reading
+ * history is always kept in full-text positions.
+ */
+function open(full: ReaderDocument) {
+  const fullWords = tokenize(full);
+  document.title = full.title ? `${full.title} · Reader` : 'Reader';
+  const audio = new Audio(); // one element for every level: once a tap has let it play, it stays allowed to
+  const levels: (Level | null)[] = [fullLevel(full, fullWords), null, null];
+  const fetching: (Promise<void> | null)[] = [null, null, null];
+  const indicator = createLevelIndicator();
+  let level = 0;   // showing
+  let wanted = 0;  // asked for (differs from `level` while a shorter level is being written)
+  let cur!: { view: ReaderView; player: Player; detach: (() => void)[] };
+
+  // History sees one continuous player, in full-text positions, whatever level is showing.
+  const watchers = new Set<(s: PlayerState) => void>();
+  const inFull = (s: PlayerState): PlayerState => ({ ...s, wordIndex: levels[level]!.toFull(s.wordIndex), wordCount: fullWords.length });
+  const asFull = {
+    getState: () => inFull(cur.player.getState()),
+    subscribe(l: (s: PlayerState) => void) { watchers.add(l); return () => watchers.delete(l); },
+    seekToWord(i: number) { cur.player.seekToWord(levels[level]!.fromFull(i)); },
+  };
+
+  /** Show a level, at the place `at` (a word of the full text), playing or not. */
+  function show(lvl: number, at: number | null, play: boolean): void {
+    const { doc, words, fromFull } = levels[lvl]!;
+    const view = renderReader(doc, words, mount);
+    const player = createPlayer(doc, words, { voice: VOICE, initialRate: savedRate(), audio });
+    level = lvl;
+    let lastRate = player.getState().rate;
+    view.setPlayerState(player.getState());
+    player.subscribe((s) => {
+      view.setPlayerState(s);
+      view.setCurrentWord(s.status === 'idle' ? null : s.wordIndex);
+      if (s.rate !== lastRate) { lastRate = s.rate; try { localStorage.setItem(RATE_KEY, String(s.rate)); } catch { /* optional */ } }
+      const f = inFull(s);
+      for (const l of watchers) l(f);
+    });
+    const detach = [attachGesturesWith({ view, player, onSwipe: go }), attachAsk({ doc, words, view })];
+    if (lvl === 0) detach.push(attachOutline({ doc, words, view, player })); // the outline is of the full text
+    cur = { view, player, detach };
+    view.scroller.parentElement?.appendChild(indicator.el);
+    if (at != null && at > 0) {
+      const w = fromFull(at);
+      player.seekToWord(w);
+      // Nothing is playing yet, so the page does not follow on its own: bring that place into view.
+      const el = view.article.querySelector(`.w[data-w="${w}"]`);
+      if (el) view.scroller.scrollTop += el.getBoundingClientRect().top - view.scroller.getBoundingClientRect().top - view.scroller.clientHeight * 0.3;
+    }
+    if (play) player.play();
+    (window as any).__reader = { doc, words, view, player, level: lvl, go }; // for debugging and automated checks
+  }
+
+  function switchTo(lvl: number): void {
+    const s = cur.player.getState();
+    const at = levels[level]!.toFull(s.wordIndex);
+    const playing = s.status === 'playing' || s.status === 'loading';
+    for (const d of cur.detach) d();
+    cur.player.destroy();
+    cur.view.destroy();
+    show(lvl, at, playing);
+    indicator.set(lvl);
+  }
+
+  /** dir 1: one level shorter. dir -1: one level fuller. */
+  function go(dir: 1 | -1): void {
+    const t = Math.min(LEVELS.length - 1, Math.max(0, wanted + dir));
+    wanted = t;
+    if (levels[t]) { if (t !== level) switchTo(t); else indicator.set(level); return; }
+    // Not written yet: keep reading where we are, and switch when it arrives (unless the reader swiped away again).
+    indicator.set(level, { target: t, progress: null });
+    const kind = LEVELS[t].key as ShortLevel;
+    fetching[t] ??= fetchLevel(full, kind, (f) => { if (wanted === t) indicator.set(level, { target: t, progress: f }); })
+      .then((entries) => { levels[t] = buildLevel(full, fullWords, kind, entries); if (!levels[t]!.words.length) { levels[t] = null; throw new Error('The shorter version came back empty.'); } })
+      .finally(() => { fetching[t] = null; });
+    fetching[t]!.then(() => { if (wanted === t && level !== t) switchTo(t); }, (e) => {
+      if (wanted !== t) return;
+      wanted = level;
+      indicator.set(level, { error: (e as Error).message });
+    });
+  }
+
+  show(0, null, false);
+  trackReading(full, fullWords, asFull, { get scroller() { return cur.view.scroller; }, get article() { return cur.view.article; } });
   mount.addEventListener(TOGGLE_EVENT, () => {
-    const st = player.getState().status;
-    if (st === 'playing' || st === 'loading') player.pause(); else player.play();
+    const st = cur.player.getState().status;
+    if (st === 'playing' || st === 'loading') cur.player.pause(); else cur.player.play();
   });
-  (window as any).__reader = { doc, words, view, player }; // for debugging and automated checks
+  window.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || (e.target as Element | null)?.closest?.('input, textarea, [contenteditable]')) return;
+    if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1);
+  });
 }
 
 const url = here.url;
