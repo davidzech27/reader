@@ -25,7 +25,9 @@ function savedRate(): number | undefined {
 async function extract(url: string): Promise<ReaderDocument> {
   // The archived copy is read when there is one. ?live=1 reads the live page instead; ?archived=1 never falls back to it.
   const archived = params.get('live') === '1' ? '&live=1' : params.get('archived') === '1' ? '&archived=1' : '';
-  const r = await fetch('/api/extract?url=' + encodeURIComponent(url) + archived);
+  // A page read before comes back from the saved copy; ?fresh=1 loads it again.
+  const fresh = params.get('fresh') === '1' ? '&fresh=1' : '';
+  const r = await fetch('/api/extract?url=' + encodeURIComponent(url) + archived + fresh);
   const j = await r.json().catch(() => null);
   if (!r.ok || !j || 'error' in j) throw new Error((j as ApiError | null)?.error?.message || `Could not load that page (${r.status}).`);
   return j as ReaderDocument;
@@ -71,5 +73,8 @@ if (!url) {
 }
 if (url) {
   entry.setLoading(true, url);
-  extract(url).then((doc) => { entry.destroy(); open(doc); }, (e) => { entry.setLoading(false); entry.setError((e as Error).message); });
+  extract(url).then((doc) => {
+    if (params.has('fresh')) { params.delete('fresh'); history.replaceState(null, '', linkFor(url, params)); } // reloading should not fetch it yet again
+    entry.destroy(); open(doc);
+  }, (e) => { entry.setLoading(false); entry.setError((e as Error).message); });
 }

@@ -419,7 +419,9 @@ async function e2e(): Promise<void> {
   process.env.ARCHIVE_TODAY_BASE = origin;
 
   process.env.EXTRACT_RPM = '1000'; // this run makes more requests than one reader would in a minute
+  process.env.READER_DB = ':memory:'; // saved articles and history stay out of the real database
   const { app } = await import('../index.ts');
+  const { clearCaches } = await import('./pipeline.ts');
   const { closeBrowser } = await import('./browser.ts');
   const api = (path: string, url: string, init?: RequestInit) => app.request(`${path}?url=${encodeURIComponent(url)}`, init);
   const errCode = async (r: Response) => [r.status, ((await r.json()) as any)?.error?.code];
@@ -467,6 +469,11 @@ async function e2e(): Promise<void> {
       eq('unstyled page measures browser defaults', [doc.theme.colorScheme, doc.theme.background, doc.theme.text], ['light', '#ffffff', '#000000']);
       const again = await api('/api/extract', `${origin}/to-article`);
       eq('second request served from cache', again.headers.get('x-reader-cache'), 'hit');
+      clearCaches(); // as after a restart, or once the ten minutes are up
+      const kept = await api('/api/extract', `${origin}/to-article`);
+      eq('later it comes from the saved copy, unchanged', [kept.headers.get('x-reader-cache'), JSON.stringify(await kept.json())], ['saved', JSON.stringify(doc)]);
+      const anew = await app.request(`/api/extract?fresh=1&url=${encodeURIComponent(`${origin}/to-article`)}`);
+      eq('fresh=1 loads the page again', anew.headers.get('x-reader-cache'), 'miss');
     }
 
     console.log('e2e: JS-rendered shell');

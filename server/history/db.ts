@@ -2,6 +2,7 @@
  * Reading history, stored in SQLite at data/reader.db (override with READER_DB).
  *   articles  one row per URL: what it is, its text, how far the reader got, total listening time
  *   sessions  one row per time the article was opened and read
+ *   documents the extracted article as it was shown, so it reopens at once and outlives the page
  */
 import { Database } from 'bun:sqlite';
 import { mkdirSync } from 'node:fs';
@@ -9,11 +10,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const FILE = process.env.READER_DB || path.join(ROOT, 'data/reader.db');
 
 let db: Database | null = null;
 function open(): Database {
   if (db) return db;
+  const FILE = process.env.READER_DB || path.join(ROOT, 'data/reader.db');
   if (FILE !== ':memory:') mkdirSync(path.dirname(FILE), { recursive: true });
   db = new Database(FILE, { create: true });
   db.exec(`
@@ -30,6 +31,10 @@ function open(): Database {
       started_at TEXT NOT NULL, ended_at TEXT NOT NULL,
       from_word INTEGER NOT NULL, to_word INTEGER NOT NULL, listened_ms INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS documents (
+      key TEXT PRIMARY KEY, url TEXT NOT NULL, source TEXT NOT NULL, doc TEXT NOT NULL, saved_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS documents_url ON documents(url);
     CREATE INDEX IF NOT EXISTS sessions_url ON sessions(url);
     CREATE INDEX IF NOT EXISTS sessions_started ON sessions(started_at);
     CREATE INDEX IF NOT EXISTS articles_last ON articles(last_read_at);
@@ -107,5 +112,21 @@ export function listSessions(o: { limit?: number; since?: string; until?: string
 export function deleteArticle(url: string): boolean {
   const d = open();
   d.query('DELETE FROM sessions WHERE url = ?').run(url);
+  d.query('DELETE FROM documents WHERE url = ?').run(url);
   return d.query('DELETE FROM articles WHERE url = ?').run(url).changes > 0;
+}
+
+/** Keep an extracted article. `key` is the request it answers; `url` is the article's own address (what history uses). */
+export function saveDocument(key: string, url: string, source: string, doc: unknown): void {
+  open().query('INSERT OR REPLACE INTO documents (key, url, source, doc, saved_at) VALUES (?, ?, ?, ?, ?)').run(key, url, source, JSON.stringify(doc), now());
+}
+
+export function loadDocument<T>(key: string): { doc: T; source: string } | null {
+  const r = open().query<{ doc: string; source: string }, [string]>('SELECT doc, source FROM documents WHERE key = ?').get(key);
+  if (!r) return null;
+  try { return { doc: JSON.parse(r.doc) as T, source: r.source }; } catch { return null; }
+}
+
+export function forgetDocument(key: string): void {
+  open().query('DELETE FROM documents WHERE key = ?').run(key);
 }

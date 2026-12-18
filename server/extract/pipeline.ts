@@ -27,6 +27,7 @@ import { fetchPage } from './fetchPage.ts';
 import type { FetchedPage } from './fetchPage.ts';
 import { assertPublicHost, parseTarget, ReaderError } from './net.ts';
 import { fallbackTheme, measureTheme, themeProbes } from './theme.ts';
+import { forgetDocument, loadDocument, saveDocument } from '../history/db.ts';
 
 /** Below this even the rendered page is not an article. */
 const MIN_CHARS = 140;
@@ -36,7 +37,7 @@ const THEME_TTL_MS = 60 * 60_000;
 const MAX_DOCS = 200;
 
 export interface ExtractMeta {
-  cache: 'hit' | 'miss';
+  cache: 'hit' | 'saved' | 'miss';
   /** 'browser' = loaded in headless Chromium; 'static' = plain-fetch fallback. An archived copy is prefixed with its archive: 'wayback+browser'. */
   source: string;
   theme: 'measured' | 'template-cache' | 'fallback';
@@ -372,7 +373,8 @@ async function run(target: URL, prefer: Prefer = 'archive'): Promise<Result> {
 }
 
 /**
- * `fresh` skips the caches. `archived` skips the live page and loads the best archived copy instead (for pages
+ * An article that has been loaded once is kept on disk and served from there from then on, so it reopens at once,
+ * reads the same as it did (the resume point stays true) and outlives the page. `fresh` loads it again. `archived` skips the live page and loads the best archived copy instead (for pages
  * that still answer but no longer say what they used to).
  */
 export async function extract(rawUrl: string, opts: { fresh?: boolean; prefer?: Prefer } = {}): Promise<{ doc: ReaderDocument; meta: ExtractMeta }> {
@@ -383,11 +385,17 @@ export async function extract(rawUrl: string, opts: { fresh?: boolean; prefer?: 
 
   if (opts.fresh) {
     docCache.delete(key);
+    try { forgetDocument(key); } catch { /* the store is a convenience */ }
     noArchive.delete(cacheKey(target));
     for (const k of themeCache.keys()) if (k.startsWith(`${target.origin}#`)) themeCache.delete(k);
   }
   const hit = docCache.get(key);
   if (hit && hit.expires > Date.now()) return { doc: hit.doc, meta: { ...hit.meta, cache: 'hit', timings: {} } };
+  if (!opts.fresh) {
+    let saved: { doc: ReaderDocument; source: string } | null = null;
+    try { saved = loadDocument<ReaderDocument>(key); } catch { /* fall through to loading the page */ }
+    if (saved) return { doc: saved.doc, meta: { cache: 'saved', source: saved.source, theme: 'measured', timings: {} } };
+  }
 
   let job = inflight.get(key);
   if (!job) {
@@ -400,5 +408,6 @@ export async function extract(rawUrl: string, opts: { fresh?: boolean; prefer?: 
   for (const [k, v] of docCache) if (v.expires <= now) docCache.delete(k);
   while (docCache.size >= MAX_DOCS) docCache.delete(docCache.keys().next().value!);
   docCache.set(key, { ...result, expires: now + DOC_TTL_MS });
+  try { saveDocument(key, result.doc.url, result.meta.source, result.doc); } catch (e) { console.error('[extract] could not save the article:', e); }
   return result;
 }
