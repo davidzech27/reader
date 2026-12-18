@@ -7,20 +7,19 @@
  *   idle       no finger down
  *   pending    one finger down, not yet classified (tap? hold? native scroll?)
  *   native     the browser (or an interactive element) owns this touch sequence; we wait for all-up
- *   held       finger held still: paused, we own the touch sequence
- *   speed      held + dragged: adjusting rate, playing so the change is heard
+ *   speed      finger held still, then dragged: adjusting rate. Playback is never interrupted; we own the touch sequence
  */
 
 import type { InteractionMode } from '../../../shared/contracts.ts';
 
-export type Phase = 'idle' | 'pending' | 'native' | 'held' | 'speed';
+export type Phase = 'idle' | 'pending' | 'native' | 'speed';
 
 export interface RecognizerConfig {
-  /** Stillness needed before a touch becomes a hold. */
+  /** Stillness needed before a touch becomes the speed gesture. */
   holdMs: number;
   /** Max drift (px) during holdMs. Must be <= the platform scroll slop (Android 8dp, iOS 10pt). */
   holdSlop: number;
-  /** Drift (px) from the hold point before a hold becomes the speed gesture. The map is anchored where this is crossed. */
+  /** Drift (px) from the hold point that counts as a deliberate drag (paused playback starts, to make the change audible). */
   dragSlop: number;
 }
 
@@ -87,9 +86,10 @@ export class GestureRecognizer {
   private lastX = 0;
   private lastY = 0;
   private deadline: number | null = null;
-  /** Was playing before the hold: what release goes back to. */
+  /** Was playing before the gesture: what release goes back to. */
+  private dragged = false;
   private resume = false;
-  /** Finger position when the hold activated; the speed gesture starts dragSlop away from it. */
+  /** Finger position when the gesture activated. */
   private holdY = 0;
   private holdX = 0;
 
@@ -101,7 +101,7 @@ export class GestureRecognizer {
   get activeIds(): number[] { return [...this.ids]; }
   get primaryId(): number | null { return this.primary; }
   /** True while we own the touch sequence. */
-  get captured(): boolean { return this._phase === 'held' || this._phase === 'speed'; }
+  get captured(): boolean { return this._phase === 'speed'; }
 
   feed(ev: GestureEvent): FeedResult {
     const out: GestureAction[] = [];
@@ -154,19 +154,11 @@ export class GestureRecognizer {
             break;
           }
           pd = true;
-          if (this._phase === 'held') {
-            if (Math.hypot(ev.x - this.holdX, ev.y - this.holdY) > this.cfg.dragSlop) {
-              // The hold paused; the speed gesture plays, so the new speed is heard while it is chosen.
-              this._phase = 'speed';
-              if (!ev.playing) out.push({ type: 'play' });
-              out.push({ type: 'mode', mode: 'speed' });
-              // Anchored HERE (not at the hold point) so crossing the slop does not jump.
-              out.push({ type: 'rateStart', x: ev.x, y: ev.y, t: ev.t });
-              out.push({ type: 'haptic', kind: 'speed' });
-            }
-          } else {
-            out.push({ type: 'rateMove', x: ev.x, y: ev.y, t: ev.t });
+          if (!this.dragged && Math.hypot(ev.x - this.holdX, ev.y - this.holdY) > this.cfg.dragSlop) {
+            this.dragged = true;
+            if (!ev.playing) out.push({ type: 'play' }); // paused: play while the speed is chosen, so it is heard
           }
+          out.push({ type: 'rateMove', x: ev.x, y: ev.y, t: ev.t });
         }
         break;
       }
@@ -217,31 +209,26 @@ export class GestureRecognizer {
     return { actions: out, preventDefault: pd };
   }
 
-  /** The stillness deadline passed: pending becomes a hold, which pauses. */
-  private activate(_t: number, playing: boolean, out: GestureAction[]): void {
+  /** The stillness deadline passed: this touch is the speed gesture. Playback carries on as it was. */
+  private activate(t: number, playing: boolean, out: GestureAction[]): void {
     this.deadline = null;
     this.holdX = this.lastX;
     this.holdY = this.lastY;
-    out.push({ type: 'capture' });
-    this._phase = 'held';
+    this.dragged = false;
     this.resume = playing;
-    if (playing) out.push({ type: 'pause' });
-    out.push({ type: 'mode', mode: 'held' });
-    out.push({ type: 'haptic', kind: 'hold' });
+    this._phase = 'speed';
+    out.push({ type: 'capture' });
+    out.push({ type: 'mode', mode: 'speed' });
+    out.push({ type: 'rateStart', x: this.lastX, y: this.lastY, t });
+    out.push({ type: 'haptic', kind: 'speed' });
   }
 
-  /** End a captured gesture and put playback back to what it was before the hold. */
+  /** End the gesture. The speed stays; playback goes back to what it was before. */
   private finish(out: GestureAction[], _released: boolean): void {
-    if (this._phase === 'speed') {
-      out.push({ type: 'rateEnd' });
-      out.push({ type: 'mode', mode: 'idle' });
-      out.push({ type: 'release' });
-      if (!this.resume) out.push({ type: 'pause' }); // it was playing only to make the change audible
-    } else {
-      out.push({ type: 'mode', mode: 'idle' });
-      out.push({ type: 'release' });
-      if (this.resume) out.push({ type: 'play' });
-    }
+    out.push({ type: 'rateEnd' });
+    out.push({ type: 'mode', mode: 'idle' });
+    out.push({ type: 'release' });
+    if (!this.resume && this.dragged) out.push({ type: 'pause' }); // it was playing only to make the change audible
   }
 
   private toNative(out: GestureAction[]): void {

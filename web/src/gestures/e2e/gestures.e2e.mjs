@@ -104,26 +104,29 @@ for (const variant of ['', '?scroller=element']) {
     await sleep(700); // let any momentum die
   });
 
-  await check(label + 'still hold pauses; release resumes where it was (no seek)', async () => {
+  await check(label + 'holding still does not interrupt: keeps playing, nothing on release', async () => {
     await f.park(2000, true);
     await f.down(200, 500);
     await sleep(120);
-    assert.equal((await f.st()).status, 'playing', 'not yet at 120ms');
+    assert.equal((await f.st()).mode, 'idle', 'not yet at 120ms');
     await sleep(230);
     const held = await f.st();
-    assert.equal(held.status, 'paused');
-    assert.equal(held.mode, 'held');
+    assert.equal(held.status, 'playing');
+    assert.equal(held.mode, 'speed');
+    assert.equal(held.preview, 1);
     assert.equal(held.captured, true);
     await f.move(202, 503); // jitter
-    await sleep(50);
-    assert.equal((await f.st()).mode, 'held');
+    await sleep(300);
+    const later = await f.st();
+    assert.equal(later.rate, 1);
+    assert.ok(later.word > held.word, 'kept reading while held');
     await f.up();
     await sleep(50);
     const after = await f.st();
     assert.equal(after.status, 'playing');
     assert.equal(after.mode, 'idle');
     assert.equal(after.captured, false);
-    assert.deepEqual(after.calls, ['pause', 'play']);
+    assert.deepEqual(after.calls, []);
   });
 
   await check(label + 'hold + drag changes the speed in steps of 0.25 while playing; the page stays put; rate persists', async () => {
@@ -131,15 +134,13 @@ for (const variant of ['', '?scroller=element']) {
     await f.down(200, 500);
     await sleep(350);
     const held = await f.st();
-    assert.equal(held.mode, 'held');
-    assert.equal(held.status, 'paused');
     await f.glide(200, 500, 476, 2, 30); // slow: Chromium only delivers touchmove once past ITS slop
     await sleep(60);
     const armed = await f.st();
     if (process.env.SHOT) await f.page.screenshot({ path: process.env.SHOT });
     assert.equal(armed.mode, 'speed');
-    assert.equal(armed.status, 'playing', 'audible while the speed is chosen');
-    assert.equal(armed.preview, 1);
+    assert.equal(armed.status, 'playing');
+    assert.ok(armed.rate <= 1.25, `rate ${armed.rate}`);
     const w0 = armed.word;
     const seen = new Set();
     for (let y = 476; y >= 300; y -= 4) { await f.move(200, y); await sleep(12); seen.add((await f.st()).rate); }
@@ -162,7 +163,7 @@ for (const variant of ['', '?scroller=element']) {
     assert.equal(after.preview, null);
     assert.equal(after.mode, 'idle');
     assert.equal(after.status, 'playing');
-    assert.deepEqual(after.calls.filter((c) => c.startsWith('seek')), [], 'no seek');
+    assert.deepEqual(after.calls.filter((c) => !c.startsWith('rate')), [], 'never paused, played or seeked');
     await f.page.evaluate(() => window.__demo.player.setRate(1));
   });
 
@@ -180,17 +181,17 @@ for (const variant of ['', '?scroller=element']) {
     await f.page.evaluate(() => window.__demo.player.setRate(1));
   });
 
-  await check(label + 'double tap is two taps; holding the second is an ordinary hold', async () => {
+  await check(label + 'double tap is two taps; holding the second does not undo the first', async () => {
     await f.park(2000, true);
     await f.tap(200, 500, 40);
     await sleep(90);
     await f.down(200, 500);
     await sleep(350);
     const s = await f.st();
-    assert.equal(s.mode, 'held');
+    assert.equal(s.mode, 'speed');
     assert.equal(s.status, 'paused');
     await f.up(); await sleep(50);
-    assert.equal((await f.st()).status, 'paused', 'the first tap paused; the hold leaves that alone');
+    assert.equal((await f.st()).status, 'paused');
   });
 
   await check(label + 'links, buttons and inputs keep native behaviour', async () => {
@@ -241,8 +242,8 @@ for (const variant of ['', '?scroller=element']) {
     assert.equal((await f.st()).mode, 'speed');
     await f.touch('touchMove', [[150, 430, 0], [300, 350, 1]]);
     await sleep(50);
-    assert.equal((await f.st()).rate, 1, 'the stray finger does not set the speed');
-    await f.touch('touchMove', [[150, 490, 0], [300, 350, 1]]);
+    assert.equal((await f.st()).rate, 0.75, 'the stray finger does not set the speed (the first is 30px down: one step slower)');
+    await f.touch('touchMove', [[150, 460, 0], [300, 350, 1]]);
     await sleep(50);
     assert.equal((await f.st()).rate, 0.5, 'the first finger does (60px down: two steps slower)');
     await f.page.evaluate(() => window.__demo.player.setRate(1));
@@ -333,14 +334,15 @@ for (const variant of ['', '?scroller=element']) {
     const { view, player } = window.__demo; const s = player.getState();
     return { status: s.status, rate: s.rate, mode: view.mode, top: view.scroller.scrollTop, max: view.scroller.scrollHeight - view.scroller.clientHeight, calls: player.calls.slice() };
   });
-  await check('[mouse] click toggles; press-hold pauses; drag sets the speed; link click works', async () => {
+  await check('[mouse] click toggles; press-hold then drag sets the speed; link click works', async () => {
     await page.mouse.click(500, 400);
     assert.equal((await st()).status, 'playing');
     await sleep(400);
     await page.mouse.move(500, 400);
     await page.mouse.down();
     await sleep(350);
-    assert.equal((await st()).mode, 'held');
+    assert.equal((await st()).mode, 'speed');
+    assert.equal((await st()).status, 'playing');
     const m0 = (await st()).top;
     await page.mouse.move(500, 300, { steps: 20 });
     await sleep(100);

@@ -290,13 +290,12 @@ export interface Player {
 
 /**
  * Gesture semantics (v1):
- *   hold still (~250ms, <~10px drift)   -> player.pause(); mode 'held'. Native scrolling is untouched
+ *   hold still (~250ms, <~10px drift)   -> mode 'speed'; playback is NOT interrupted. Native scrolling is untouched
  *                                          until the hold activates; a moving finger is a normal scroll.
- *   drag while held                     -> mode 'speed'; playback PLAYS so the change is heard: finger up is
- *                                          faster, down slower, in steps of 0.25; call player.setRate() live and
- *                                          view.setRatePreview(rate).
- *   release after a hold                -> keep the rate, setRatePreview(null); playback goes back to what it
- *                                          was before the hold.
+ *   drag while held                     -> finger up is faster, down slower, in steps of 0.25; call
+ *                                          player.setRate() live and view.setRatePreview(rate). If playback was
+ *                                          paused it plays while dragging, so the change is heard.
+ *   release                             -> keep the rate, setRatePreview(null); playback as before the hold.
  *   single tap                          -> toggle play/pause (links/embeds keep their own tap behaviour).
  */
 export interface GestureDeps {

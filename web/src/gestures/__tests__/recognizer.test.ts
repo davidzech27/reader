@@ -61,13 +61,13 @@ test('moving finger is a native scroll: never pauses, never taps', () => {
   assert.deepEqual(r.take().filter((a) => a !== 'timer' && a !== 'clearTimer'), []);
 });
 
-test('drift inside slop still becomes a hold; uncancelable move does not', () => {
+test('drift inside slop still becomes the gesture; uncancelable move does not', () => {
   const r = rig(true);
   r.down(0);
   r.move(50, 103, 304);
   assert.equal(r.m.phase, 'pending');
   r.timer(250);
-  assert.equal(r.m.phase, 'held');
+  assert.equal(r.m.phase, 'speed');
 
   const q = rig(true);
   q.down(0);
@@ -75,39 +75,34 @@ test('drift inside slop still becomes a hold; uncancelable move does not', () =>
   assert.equal(q.m.phase, 'native');
 });
 
-test('hold pauses, release without drag resumes', () => {
+test('holding still never interrupts: no pause, no play, nothing on release', () => {
   const r = rig(true);
   r.down(0);
   r.timer(250);
-  assert.deepEqual(r.take(), ['timer', 'capture', 'pause', 'mode:held', 'haptic']);
-  assert.equal(r.playing, false);
-  r.move(300, 102, 303); // jitter below the drag slop
-  assert.equal(r.m.phase, 'held');
-  assert.equal(r.pd, true, 'moves are ours once held');
+  assert.deepEqual(r.take(), ['timer', 'capture', 'mode:speed', 'rateStart', 'haptic']);
+  assert.equal(r.playing, true);
+  r.move(300, 102, 303); // jitter
+  assert.equal(r.pd, true, 'moves are ours once captured');
   r.up(900);
-  assert.deepEqual(r.take(), ['mode:idle', 'release', 'play']);
+  assert.deepEqual(r.take(), ['rateMove', 'rateEnd', 'mode:idle', 'release']);
   assert.equal(r.pd, true, 'synthetic click swallowed');
+  assert.equal(r.playing, true);
   assert.equal(r.m.phase, 'idle');
 });
 
-test('hold while paused stays paused on release', () => {
+test('holding still while paused stays paused', () => {
   const r = rig(false);
-  r.down(0); r.timer(250);
-  assert.deepEqual(r.take(), ['timer', 'capture', 'mode:held', 'haptic']);
-  r.up(600);
-  assert.deepEqual(r.take(), ['mode:idle', 'release']);
+  r.down(0); r.timer(250); r.up(600);
   assert.equal(r.playing, false);
+  assert.ok(!r.take().includes('play'));
 });
 
-test('hold + drag sets the speed while playing; release keeps playing', () => {
+test('hold + drag sets the speed without touching playback', () => {
   const r = rig(true);
   r.down(0); r.timer(250); r.take();
-  assert.equal(r.playing, false, 'the hold paused');
   r.move(300, 100, 280);
-  assert.deepEqual(r.take(), ['play', 'mode:speed', 'rateStart', 'haptic']);
-  assert.equal(r.playing, true, 'audible while the speed is chosen');
   r.move(320, 100, 200);
-  assert.deepEqual(r.take(), ['rateMove']);
+  assert.deepEqual(r.take(), ['rateMove', 'rateMove']);
   assert.equal(r.pd, true);
   r.up(500, 100, 200);
   assert.deepEqual(r.take(), ['rateEnd', 'mode:idle', 'release']);
@@ -123,21 +118,21 @@ test('hold + drag from paused: plays during the change, returns to paused', () =
   assert.equal(r.playing, false);
 });
 
-test('late timer: an up after the deadline is a hold release, not a tap', () => {
+test('late timer: an up after the deadline is the gesture ending, not a tap', () => {
   const r = rig(true);
   r.down(0);
   r.up(400);
-  assert.deepEqual(r.take(), ['timer', 'capture', 'pause', 'mode:held', 'haptic', 'mode:idle', 'release', 'play']);
+  assert.deepEqual(r.take(), ['timer', 'capture', 'mode:speed', 'rateStart', 'haptic', 'rateEnd', 'mode:idle', 'release']);
   assert.equal(r.playing, true);
 });
 
-test('quick double tap is just two toggles; a second touch held is an ordinary hold', () => {
+test('quick double tap is just two toggles; a second touch held is the ordinary gesture', () => {
   const r = rig(true);
   r.down(0); r.up(60); r.down(160); r.up(220);
   assert.equal(r.playing, true);
   assert.equal(r.m.phase, 'idle');
   r.down(1000); r.up(1060); r.down(1160); r.timer(1410);
-  assert.equal(r.m.phase, 'held');
+  assert.equal(r.m.phase, 'speed');
 });
 
 test('tap then immediate flick is a native scroll and keeps the tap result', () => {
@@ -205,7 +200,7 @@ test('cancel mid-gesture puts playback back; abort-all too', () => {
   const q = rig(true);
   q.down(0); q.timer(250); q.take();
   q.send({ type: 'cancel', t: 300 });
-  assert.deepEqual(q.take(), ['mode:idle', 'release', 'play']);
+  assert.deepEqual(q.take(), ['rateEnd', 'mode:idle', 'release']);
   assert.equal(q.m.phase, 'idle');
 });
 
@@ -213,7 +208,7 @@ test('browser stole the scroll after activation: abort cleanly', () => {
   const r = rig(true);
   r.down(0); r.timer(250); r.take();
   r.move(300, 100, 340, { cancelable: false });
-  assert.deepEqual(r.take(), ['mode:idle', 'release', 'play']);
+  assert.deepEqual(r.take(), ['rateEnd', 'mode:idle', 'release']);
   assert.equal(r.m.phase, 'native');
   assert.equal(r.pd, false);
   r.up(500);
