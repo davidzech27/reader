@@ -13,10 +13,9 @@ const server = Bun.serve({
   port: Number(process.env.PORT ?? 8787),
   hostname: '0.0.0.0',
   idleTimeout: 120, // extraction of heavy pages and long speech blocks can take a while
-  // Always the production build, `bun run dev` included (it restarts on every change instead of hot-reloading).
-  // Its stylesheet and script names change with their content. The development server's stylesheet names do not, so
-  // anything caching in between (a CDN, the browser) kept serving old styles next to new code. READER_HMR=1 opts in.
-  development: process.env.READER_HMR === '1',
+  // Production unless asked otherwise: its stylesheet and script names change with their content. The development
+  // names do not, so anything caching in between (a CDN, the phone) keeps serving old styles next to new code.
+  development: process.env.NODE_ENV === 'development',
   routes: {
     '/': index,
     '/*': index, // an article's address is the path itself: /https://example.com/post
