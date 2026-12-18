@@ -1,10 +1,11 @@
 /**
  * Levels: the same article at three grains, switched by a sideways swipe.
  *   0  full text   the article as extracted
- *   1  condensed   every paragraph as about one sentence, the author's headings and pictures kept
- *   2  gist        the main parts, a sentence or two each
- * The shorter levels are written by Claude (POST /api/condense). Each of their paragraphs knows which block of the
- * full text it starts at, so a place in one level can be found in another.
+ *   1  condensed   one paragraph for every entry of the outline, sub-points included
+ *   2  gist        one paragraph for each of the outline's main parts
+ * The shorter levels are written by Claude (POST /api/condense) from the sections the outline marks out. Each of
+ * their paragraphs knows which block of the full text its section starts at, so a place in one level can be found
+ * in another.
  */
 import { isTextBlock, tokenize, type Block, type ReaderDocument, type TextBlock, type Word } from '../../../shared/contracts.ts';
 import './levels.css';
@@ -17,6 +18,8 @@ export const LEVELS = [
 ] as const;
 
 export interface LevelEntry { blockId: string; text: string }
+/** Where a section starts, its title, and how deep it sits in the outline (1 = a main part). */
+export interface Section { blockId: string; title: string; depth: 1 | 2 | 3 }
 export interface Level {
   doc: ReaderDocument;
   words: Word[];
@@ -32,11 +35,25 @@ export function fullLevel(doc: ReaderDocument, words: Word[]): Level {
   return { doc, words, toFull: (w) => w, fromFull: (w) => w };
 }
 
-/** Ask the server for a shorter level. onProgress gets 0..1 for the condensed level (roughly one entry per paragraph). */
-export async function fetchLevel(doc: ReaderDocument, level: ShortLevel, onProgress: (f: number) => void, signal?: AbortSignal): Promise<LevelEntry[]> {
+/**
+ * The sections a level is written from. The condensed level takes every outline entry; the gist only the main
+ * parts. Whatever comes before the first of them is a section of its own, and an article without an outline is one section.
+ */
+export function sectionsFor(doc: ReaderDocument, outline: { blockId: string; level: 1 | 2 | 3; title: string }[], level: ShortLevel): Section[] {
+  const index = new Map(doc.blocks.map((b, i) => [b.id, i] as const));
+  let picked = outline.filter((e) => index.has(e.blockId));
+  if (level === 'gist' && picked.some((e) => e.level === 1)) picked = picked.filter((e) => e.level === 1);
+  const out: Section[] = picked.map((e) => ({ blockId: e.blockId, title: e.title, depth: e.level }));
+  const first = doc.blocks.find((b) => isTextBlock(b) && plain(b));
+  if (first && (!out.length || index.get(first.id)! < index.get(out[0].blockId)!)) out.unshift({ blockId: first.id, title: '', depth: 1 });
+  return out;
+}
+
+/** Ask the server for a shorter level: one paragraph per section. onProgress gets 0..1. */
+export async function fetchLevel(doc: ReaderDocument, level: ShortLevel, sections: Section[], onProgress: (f: number) => void, signal?: AbortSignal): Promise<LevelEntry[]> {
   const items = doc.blocks.filter(isTextBlock).map((b) => ({ id: b.id, kind: b.kind, level: b.level, text: plain(b) })).filter((it) => it.text);
-  const expected = Math.max(1, items.filter((it) => it.kind !== 'heading').length);
-  const r = await fetch('/api/condense', { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: doc.title, lang: doc.lang, level, items }) });
+  const expected = Math.max(1, sections.length);
+  const r = await fetch('/api/condense', { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: doc.title, lang: doc.lang, level, items, sections: sections.map((s) => ({ blockId: s.blockId, title: s.title })) }) });
   if (!r.ok || !r.body) throw new Error((await r.json().catch(() => null))?.error?.message || `Could not shorten this article (${r.status}).`);
   const reader = r.body.getReader(), dec = new TextDecoder();
   const entries: LevelEntry[] = [];
@@ -46,7 +63,7 @@ export async function fetchLevel(doc: ReaderDocument, level: ShortLevel, onProgr
     const o = JSON.parse(line);
     if (o.error) throw new Error(o.error);
     if (o.done) done = true;
-    if (o.blockId && o.text) { entries.push(o as LevelEntry); if (level === 'condensed') onProgress(Math.min(0.99, entries.length / expected)); }
+    if (o.blockId && o.text) { entries.push(o as LevelEntry); onProgress(Math.min(0.99, entries.length / expected)); }
   };
   for (;;) {
     const { done: end, value } = await reader.read();
@@ -60,24 +77,27 @@ export async function fetchLevel(doc: ReaderDocument, level: ShortLevel, onProgr
   return entries;
 }
 
-/** Build the document for a shorter level, and the two-way mapping between its words and the full text's. */
-export function buildLevel(full: ReaderDocument, fullWords: Word[], level: ShortLevel, entries: LevelEntry[]): Level {
+/**
+ * Build the document for a shorter level: for each section its title as a heading, then its paragraph (the
+ * condensed level also keeps the section's pictures, code and tables). Returns it with the two-way mapping between
+ * its words and the full text's.
+ */
+export function buildLevel(full: ReaderDocument, fullWords: Word[], level: ShortLevel, sections: Section[], entries: LevelEntry[]): Level {
   const index = new Map(full.blocks.map((b, i) => [b.id, i] as const));
-  const text = new Map<number, string>();
-  for (const e of entries) { const i = index.get(e.blockId); if (i != null && !text.has(i)) text.set(i, e.text); }
+  const text = new Map(entries.map((e) => [e.blockId, e.text] as const));
+  const order = sections.filter((s) => index.has(s.blockId)).sort((a, b) => index.get(a.blockId)! - index.get(b.blockId)!);
 
   const blocks: Block[] = [];
-  const anchor = new Map<string, number>(); // level block id -> index of the full block it starts at
-  full.blocks.forEach((b, i) => {
-    const t = text.get(i);
-    if (t != null && isTextBlock(b) && b.kind !== 'heading') {
-      const id = `${level[0]}-${b.id}`;
-      blocks.push({ id, kind: b.kind === 'quote' ? 'quote' : 'paragraph', inlines: [{ text: t }] });
-      anchor.set(id, i);
-    } else if (level === 'condensed' && (b.kind === 'heading' || !isTextBlock(b))) {
-      blocks.push(b); // the author's headings, pictures, code and tables stay
-      anchor.set(b.id, i);
-    }
+  const anchor = new Map<string, number>(); // level block id -> index of the full block its section starts at
+  order.forEach((s, k) => {
+    const t = text.get(s.blockId);
+    if (!t) return; // nothing was written for this section (a sign-off, notes)
+    const lo = index.get(s.blockId)!, hi = k + 1 < order.length ? index.get(order[k + 1].blockId)! : full.blocks.length;
+    const id = `${level[0]}-${s.blockId}`;
+    if (s.title) { blocks.push({ id: `${id}-h`, kind: 'heading', level: Math.min(4, s.depth + 1), inlines: [{ text: s.title }] }); anchor.set(`${id}-h`, lo); }
+    blocks.push({ id, kind: 'paragraph', inlines: [{ text: t }] });
+    anchor.set(id, lo);
+    if (level === 'condensed') for (let i = lo; i < hi; i++) { const b = full.blocks[i]; if (!isTextBlock(b) && b.kind !== 'rule') blocks.push(b); }
   });
   const doc: ReaderDocument = { ...full, blocks };
   const words = tokenize(doc);

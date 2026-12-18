@@ -23,7 +23,7 @@ const TAP_SLOP = 6;
 const LEAVE_MS = 180;
 const HEAD_AT = 0.22; // where a section's first line lands, as a fraction of the viewport height
 
-async function fetchOutline(doc: ReaderDocument, onEntry: (e: OutlineEntry) => void, signal: AbortSignal): Promise<void> {
+export async function fetchOutline(doc: ReaderDocument, onEntry: (e: OutlineEntry) => void, signal: AbortSignal): Promise<void> {
   const items = doc.blocks.filter(isTextBlock).map((b) => ({ id: b.id, kind: b.kind, level: b.level, text: b.inlines.map((i) => i.text).join('').replace(/\s+/g, ' ').trim() })).filter((it) => it.text);
   const r = await fetch('/api/outline', { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: doc.title, lang: doc.lang, items }) });
   if (!r.ok || !r.body) throw new Error(`outline ${r.status}`);

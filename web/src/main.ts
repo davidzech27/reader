@@ -6,10 +6,10 @@ import { tokenize, type ApiError, type Player, type PlayerState, type ReaderDocu
 import { renderEntry, renderReader, TOGGLE_EVENT } from './view/index.ts';
 import { createPlayer } from './player/index.ts';
 import { attachGesturesWith } from './gestures/index.ts';
-import { attachOutline } from './outline/index.ts';
+import { attachOutline, fetchOutline, type OutlineEntry } from './outline/index.ts';
 import { attachAsk } from './ask/index.ts';
 import { trackReading } from './history/index.ts';
-import { buildLevel, createLevelIndicator, fetchLevel, fullLevel, LEVELS, type Level, type ShortLevel } from './levels/index.ts';
+import { buildLevel, createLevelIndicator, fetchLevel, fullLevel, LEVELS, sectionsFor, type Level, type ShortLevel } from './levels/index.ts';
 import { linkFor, readLocation } from './link.ts';
 
 const VOICE: VoiceRef = { provider: 'cartesia', voiceId: '25d7abcb-4d6d-4aca-adce-8a1c85620c8b', model: 'sonic-3' }; // Jessica — the user's pick from the blind ranker
@@ -46,6 +46,18 @@ function open(full: ReaderDocument) {
   const levels: (Level | null)[] = [fullLevel(full, fullWords), null, null];
   const fetching: (Promise<void> | null)[] = [null, null, null];
   const indicator = createLevelIndicator();
+
+  // The outline is fetched once and shared: the panel shows it, and the shorter levels are written from its sections.
+  const outline: OutlineEntry[] = [];
+  const outlineSubs = new Set<(e: OutlineEntry) => void>();
+  const outlineDone = fetchOutline(full, (e) => { outline.push(e); for (const l of outlineSubs) l(e); }, new AbortController().signal);
+  outlineDone.catch(() => { /* the panel says why; the levels fall back to one section */ });
+  const outlineSource = (_doc: ReaderDocument, onEntry: (e: OutlineEntry) => void, signal: AbortSignal) => {
+    outline.forEach(onEntry);
+    outlineSubs.add(onEntry);
+    signal.addEventListener('abort', () => outlineSubs.delete(onEntry));
+    return outlineDone;
+  };
   let level = 0;   // showing
   let wanted = 0;  // asked for (differs from `level` while a shorter level is being written)
   let cur!: { view: ReaderView; player: Player; detach: (() => void)[] };
@@ -75,7 +87,7 @@ function open(full: ReaderDocument) {
       for (const l of watchers) l(f);
     });
     const detach = [attachGesturesWith({ view, player, onSwipe: go }), attachAsk({ doc, words, view })];
-    if (lvl === 0) detach.push(attachOutline({ doc, words, view, player })); // the outline is of the full text
+    if (lvl === 0) detach.push(attachOutline({ doc, words, view, player, source: outlineSource })); // the outline is of the full text
     cur = { view, player, detach };
     view.scroller.parentElement?.appendChild(indicator.el);
     if (at != null && at > 0) {
@@ -108,9 +120,13 @@ function open(full: ReaderDocument) {
     // Not written yet: keep reading where we are, and switch when it arrives (unless the reader swiped away again).
     indicator.set(level, { target: t, progress: null });
     const kind = LEVELS[t].key as ShortLevel;
-    fetching[t] ??= fetchLevel(full, kind, (f) => { if (wanted === t) indicator.set(level, { target: t, progress: f }); })
-      .then((entries) => { levels[t] = buildLevel(full, fullWords, kind, entries); if (!levels[t]!.words.length) { levels[t] = null; throw new Error('The shorter version came back empty.'); } })
-      .finally(() => { fetching[t] = null; });
+    fetching[t] ??= outlineDone.catch(() => {}).then(async () => {
+      const sections = sectionsFor(full, outline, kind);
+      const entries = await fetchLevel(full, kind, sections, (f) => { if (wanted === t) indicator.set(level, { target: t, progress: f }); });
+      const built = buildLevel(full, fullWords, kind, sections, entries);
+      if (!built.words.length) throw new Error('The shorter version came back empty.');
+      levels[t] = built;
+    }).finally(() => { fetching[t] = null; });
     fetching[t]!.then(() => { if (wanted === t && level !== t) switchTo(t); }, (e) => {
       if (wanted !== t) return;
       wanted = level;
