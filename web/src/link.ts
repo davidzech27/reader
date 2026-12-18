@@ -1,10 +1,10 @@
 /**
  * The article's address is the page's own path, written plainly:
  *   /https://paulgraham.com/superlinear.html
- * The article's query string stays where it is; the reader's own switches (live, archived, scrub, fresh) share it and are
+ * The article's query string stays where it is; the reader's own switches (live, archived, fresh) share it and are
  * taken out again when the address is read back. A bare host works too (/paulgraham.com/…), and old ?url= links still do.
  */
-const OWN = new Set(['live', 'archived', 'scrub', 'fresh']);
+const OWN = new Set(['live', 'archived', 'fresh']);
 
 /** "nytimes.com/x" → "https://nytimes.com/x"; null if it can't be an http(s) URL. */
 export function normalizeUrl(input: string): string | null {

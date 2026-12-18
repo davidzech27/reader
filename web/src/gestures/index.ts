@@ -15,8 +15,6 @@ import { RATE_MAX, RATE_MIN } from '../../../shared/contracts.ts';
 import type { AttachGestures, GestureDeps } from '../../../shared/contracts.ts';
 import { GestureRecognizer } from './recognizer.ts';
 import type { GestureAction, GestureEvent, Phase, RecognizerConfig } from './recognizer.ts';
-import { ScrubMapper } from './scrubMap.ts';
-import type { ScrubGeometry, ScrubOptions } from './scrubMap.ts';
 import { RateMapper } from './rateMap.ts';
 import type { RateOptions } from './rateMap.ts';
 
@@ -24,18 +22,11 @@ export interface GestureDebug {
   phase: Phase;
   /** Last actions emitted, newest last. */
   actions: string[];
-  scrubTarget: number | null;
-  geometry: ScrubGeometry | null;
 }
 
 export interface GestureOptions {
   recognizer?: Partial<RecognizerConfig>;
-  scrub?: Partial<ScrubOptions>;
   rate?: Partial<RateOptions>;
-  /** Extra px inside the visual viewport + safe area where the scrub map already reads top / bottom. */
-  edgeMargin?: number;
-  /** Low-pass time constant (ms) for scrub scrolling. 0 = none. */
-  smoothingMs?: number;
   /** Also set overflow:hidden on the scroller while captured (belt and braces next to preventDefault). */
   lockOverflow?: boolean;
   onDebug?: (d: GestureDebug) => void;
@@ -81,8 +72,6 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
   const target: Document | HTMLElement = isRoot ? doc : scroller;
   const scrollEventTarget: Window | HTMLElement = isRoot ? win : scroller;
 
-  const edgeMargin = options.edgeMargin ?? 28;
-  const smoothingMs = options.smoothingMs ?? 45;
   const lockOverflow = options.lockOverflow ?? true;
 
   const machine = new GestureRecognizer(options.recognizer);
@@ -99,12 +88,6 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
   scroller.setAttribute('data-rg-scroller', '');
   if (isRoot) doc.documentElement.setAttribute('data-rg-scroller', '');
 
-  // Probe for safe-area insets (notch / home indicator): env() cannot be read from JS directly.
-  const probe = doc.createElement('div');
-  probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;'
-    + 'padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)';
-  doc.body.appendChild(probe);
-
   const now = () => win.performance.now();
   /** Event time on the performance.now() clock (guards against engines whose timeStamp is epoch-based). */
   const ts = (e: Event) => {
@@ -116,65 +99,9 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
     return s === 'playing' || s === 'loading';
   };
 
-  /* ── scrub ── */
-  let mapper: ScrubMapper | null = null;
-  let scrubPos = 0;
-  let raf = 0;
-  let rafT = 0;
-
-  function geometry(): ScrubGeometry {
-    const vv = win.visualViewport;
-    // clientY is relative to the layout viewport; the visible part of it is the visual viewport.
-    let top = vv ? vv.offsetTop : 0;
-    let bottom = vv ? vv.offsetTop + vv.height : win.innerHeight;
-    if (!isRoot) {
-      const r = scroller.getBoundingClientRect();
-      top = Math.max(top, r.top);
-      bottom = Math.min(bottom, r.bottom);
-    }
-    const cs = win.getComputedStyle(probe);
-    const span = Math.max(1, bottom - top);
-    // Margins: the centre of a fingertip cannot reach the physical edge, and the outermost strip belongs
-    // to the OS (status bar, home indicator). Never let the margins eat more than 40% of the span.
-    const mTop = Math.min(span * 0.2, (parseFloat(cs.paddingTop) || 0) + edgeMargin);
-    const mBottom = Math.min(span * 0.2, (parseFloat(cs.paddingBottom) || 0) + edgeMargin);
-    return {
-      top: top + mTop,
-      bottom: bottom - mBottom,
-      maxScroll: Math.max(0, scroller.scrollHeight - scroller.clientHeight),
-    };
-  }
-
-  function setScroll(v: number): void {
-    scrubPos = v;
-    // 'instant' beats any scroll-behavior:smooth the view may set.
-    scroller.scrollTo({ top: v, behavior: 'instant' as ScrollBehavior });
-  }
-
-  function frame(t: number): void {
-    raf = 0;
-    if (!mapper) return;
-    const dt = Math.max(1, t - rafT);
-    rafT = t;
-    const diff = mapper.target - scrubPos;
-    // Exponential approach with a 2px/frame floor so the tail lands quickly.
-    const step = diff * (1 - Math.exp(-dt / smoothingMs));
-    if (smoothingMs <= 0 || Math.abs(diff) <= 2) setScroll(mapper.target);
-    else setScroll(scrubPos + (Math.abs(step) < 2 ? Math.sign(diff) * 2 : step));
-    if (scrubPos !== mapper.target) raf = win.requestAnimationFrame(frame);
-  }
-
-  function kick(): void {
-    if (!raf && mapper) {
-      rafT = now();
-      raf = win.requestAnimationFrame(frame);
-    }
-  }
-
   /* ── rate ── */
   let rateMapper: RateMapper | null = null;
   let lastRate = 0;
-  let lastDetent: number | null = null;
 
   function haptic(ms: number): void {
     try { win.navigator.vibrate?.(ms); } catch { /* not supported / not allowed */ }
@@ -183,7 +110,6 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
   /* ── action executor ── */
   let timer: ReturnType<typeof setTimeout> | null = null;
   const recent: string[] = [];
-  let debugGeo: ScrubGeometry | null = null;
 
   function run(actions: GestureAction[]): void {
     for (const a of actions) {
@@ -210,39 +136,19 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
           scroller.removeAttribute('data-rg-lock');
           break;
         case 'haptic': haptic(a.kind === 'hold' ? 12 : 18); break;
-        case 'scrubStart':
-          debugGeo = geometry();
-          scrubPos = scroller.scrollTop;
-          mapper = new ScrubMapper(debugGeo, a.y, scrubPos, a.t, options.scrub);
-          break;
-        case 'scrubMove':
-          if (mapper) { mapper.update(a.y, a.t); kick(); }
-          break;
-        case 'scrubEnd': {
-          if (raf) { win.cancelAnimationFrame(raf); raf = 0; }
-          if (mapper) setScroll(mapper.target); // land exactly on the calibrated target before seeking
-          mapper = null;
-          if (a.seek) {
-            const w = view.wordAtReadingLine();
-            if (w !== null) player.seekToWord(w);
-          }
-          break;
-        }
         case 'rateStart':
           lastRate = player.getState().rate;
           rateMapper = new RateMapper(lastRate, a.y, rateOpts);
-          lastDetent = lastRate;
           view.setRatePreview(lastRate);
           break;
         case 'rateMove': {
           if (!rateMapper) break;
-          const s = rateMapper.update(a.y);
-          if (s.detent !== null && s.detent !== lastDetent) haptic(8);
-          lastDetent = s.detent;
-          if (s.rate !== lastRate) {
-            lastRate = s.rate;
-            player.setRate(s.rate);
-            view.setRatePreview(s.rate);
+          const rate = rateMapper.update(a.y);
+          if (rate !== lastRate) {
+            lastRate = rate;
+            haptic(8);
+            player.setRate(rate); // playbackRate on the running audio: it keeps playing through the change
+            view.setRatePreview(rate);
           }
           break;
         }
@@ -251,12 +157,12 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
           view.setRatePreview(null); // the rate itself stays as last set
           break;
       }
-      if (options.onDebug && a.type !== 'scrubMove' && a.type !== 'rateMove') {
+      if (options.onDebug && a.type !== 'rateMove') {
         recent.push(a.type === 'mode' ? `mode:${a.mode}` : a.type);
         if (recent.length > 8) recent.shift();
       }
     }
-    options.onDebug?.({ phase: machine.phase, actions: recent, scrubTarget: mapper ? mapper.target : null, geometry: debugGeo });
+    options.onDebug?.({ phase: machine.phase, actions: recent });
   }
 
   function feed(ev: GestureEvent): boolean {
@@ -403,7 +309,7 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
     if (ours()) e.preventDefault();
   }
   function onClick(e: Event): void {
-    // The click synthesised after a hold / scrub / speed gesture must not reach anything.
+    // The click synthesised after a hold / speed gesture must not reach anything.
     if (now() < suppressClickUntil) {
       suppressClickUntil = 0;
       e.preventDefault();
@@ -421,16 +327,6 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
     if (doc.visibilityState === 'hidden') abortAll();
   }
 
-  function onViewportChange(): void {
-    // Rotation, URL bar, keyboard: recalibrate the edges around the current finger + scroll position.
-    if (mapper) {
-      debugGeo = geometry();
-      mapper.setGeometry(debugGeo);
-      scrubPos = scroller.scrollTop;
-      kick();
-    }
-  }
-
   const el = target as HTMLElement; // Document and HTMLElement share the listener API we use
   el.addEventListener('touchstart', onTouchStart, { passive: true });
   // Non-passive is the whole point: this is where native scrolling is blocked once we own the gesture.
@@ -446,15 +342,10 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
   win.addEventListener('blur', abortAll);
   win.addEventListener('pagehide', abortAll);
   doc.addEventListener('visibilitychange', onVisibility);
-  win.addEventListener('resize', onViewportChange);
-  win.addEventListener('orientationchange', onViewportChange);
-  win.visualViewport?.addEventListener('resize', onViewportChange);
-  win.visualViewport?.addEventListener('scroll', onViewportChange);
 
   return function detach(): void {
     abortAll();
     if (timer !== null) clearTimeout(timer);
-    if (raf) win.cancelAnimationFrame(raf);
     el.removeEventListener('touchstart', onTouchStart);
     el.removeEventListener('touchmove', onTouchMove);
     el.removeEventListener('touchend', onTouchEnd);
@@ -468,16 +359,11 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
     win.removeEventListener('blur', abortAll);
     win.removeEventListener('pagehide', abortAll);
     doc.removeEventListener('visibilitychange', onVisibility);
-    win.removeEventListener('resize', onViewportChange);
-    win.removeEventListener('orientationchange', onViewportChange);
-    win.visualViewport?.removeEventListener('resize', onViewportChange);
-    win.visualViewport?.removeEventListener('scroll', onViewportChange);
     endMouse();
     view.article.removeAttribute('data-rg-article');
     scroller.removeAttribute('data-rg-scroller');
     scroller.removeAttribute('data-rg-captured');
     scroller.removeAttribute('data-rg-lock');
     if (isRoot) doc.documentElement.removeAttribute('data-rg-scroller');
-    probe.remove();
   };
 }

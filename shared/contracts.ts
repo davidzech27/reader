@@ -224,7 +224,7 @@ export function tokenize(doc: Pick<ReaderDocument, 'blocks'>): Word[] {
 export type InteractionMode =
   | 'idle'        // normal playback / native scrolling
   | 'held'        // finger held still: playback paused
-  | 'scrubbing'   // held + dragging: absolute scroll scrub
+  | 'scrubbing'   // the article is following a drag along the outline
   | 'speed';      // double-tap-hold-drag: adjusting rate
 
 /**
@@ -292,14 +292,11 @@ export interface Player {
  * Gesture semantics (v1):
  *   hold still (~250ms, <~10px drift)   -> player.pause(); mode 'held'. Native scrolling is untouched
  *                                          until the hold activates; a moving finger is a normal scroll.
- *   drag while held                     -> mode 'scrubbing'; relative scroll at a fixed gain: one full screen
- *                                          height of finger travel scrolls N screens (default 4, finger down =
- *                                          forward), no jump at touch-down, clamped at the article's ends.
- *   release after a hold                -> if scrubbed, player.seekToWord(view.wordAtReadingLine());
- *                                          then resume playback if it was playing before the hold.
- *   double-tap, hold on 2nd tap, drag   -> mode 'speed'; playback KEEPS PLAYING so the change is heard;
- *                                          call player.setRate() live and view.setRatePreview(rate);
- *                                          on release keep the rate, setRatePreview(null).
+ *   drag while held                     -> mode 'speed'; playback PLAYS so the change is heard: finger up is
+ *                                          faster, down slower, in steps of 0.25; call player.setRate() live and
+ *                                          view.setRatePreview(rate).
+ *   release after a hold                -> keep the rate, setRatePreview(null); playback goes back to what it
+ *                                          was before the hold.
  *   single tap                          -> toggle play/pause (links/embeds keep their own tap behaviour).
  */
 export interface GestureDeps {

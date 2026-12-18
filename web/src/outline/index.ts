@@ -1,6 +1,6 @@
 /**
- * AI outline: a column of ticks on the left edge, one per section, streamed in from /api/outline.
- *   hover (mouse) or touch          -> the list of section titles opens beside the ticks
+ * AI outline: a column of ticks on the right edge, one per section, streamed in from /api/outline.
+ *   hover (mouse) or touch          -> the list of section titles takes the place of the ticks
  *   press and slide along it        -> scrubs: the article follows the section under the pointer
  *   release                         -> reading jumps to that section (and resumes if it was playing)
  *   quick tap on the ticks (touch)  -> just opens the list; tap a title to go, tap elsewhere to close
@@ -65,7 +65,6 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline 
   label.className = 'ol-label';
   label.textContent = 'Contents';
   panel.appendChild(label);
-  // The wrapper spans the gap between the ticks and the card, so the pointer can cross it without the card closing.
   const pop = document.createElement('div');
   pop.className = 'ol-pop';
   pop.appendChild(panel);
@@ -93,7 +92,7 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline 
     const row = document.createElement('button');
     row.type = 'button';
     row.className = `ol-row l${entry.level}`;
-    row.textContent = entry.title;
+    row.appendChild(document.createElement('span')).textContent = entry.title;
     const index = items.length;
     row.addEventListener('click', (e) => { if (e.detail === 0) go(index); }); // keyboard; pointers are handled below
     items.push({ entry, word, tick, row });

@@ -5,40 +5,29 @@
  *
  * Phases:
  *   idle       no finger down
- *   pending    one finger down, not yet classified (tap? hold? native scroll? speed gesture?)
+ *   pending    one finger down, not yet classified (tap? hold? native scroll?)
  *   native     the browser (or an interactive element) owns this touch sequence; we wait for all-up
  *   held       finger held still: paused, we own the touch sequence
- *   scrubbing  held + dragged: absolute scroll scrub
- *   speed      double-tap-hold: adjusting rate while playing
+ *   speed      held + dragged: adjusting rate, playing so the change is heard
  */
 
 import type { InteractionMode } from '../../../shared/contracts.ts';
 
-export type Phase = 'idle' | 'pending' | 'native' | 'held' | 'scrubbing' | 'speed';
+export type Phase = 'idle' | 'pending' | 'native' | 'held' | 'speed';
 
 export interface RecognizerConfig {
   /** Stillness needed before a touch becomes a hold. */
   holdMs: number;
   /** Max drift (px) during holdMs. Must be <= the platform scroll slop (Android 8dp, iOS 10pt). */
   holdSlop: number;
-  /** Drift (px) from the hold point before a hold becomes a scrub. The map is anchored where this is crossed. */
-  scrubSlop: number;
-  /** Max gap between first tap's release and second touch-down for the speed gesture. */
-  doubleTapMs: number;
-  /** Max distance (px) between first tap and second touch-down. */
-  doubleTapSlop: number;
-  /** Stillness needed on the second touch before it becomes the speed gesture (shorter than holdMs:
-   *  the double tap already signals intent; it only has to beat "tap, then immediately flick-scroll"). */
-  speedDwellMs: number;
+  /** Drift (px) from the hold point before a hold becomes the speed gesture. The map is anchored where this is crossed. */
+  dragSlop: number;
 }
 
 export const DEFAULT_CONFIG: RecognizerConfig = {
   holdMs: 250,
   holdSlop: 8,
-  scrubSlop: 10,
-  doubleTapMs: 300,
-  doubleTapSlop: 40,
-  speedDwellMs: 150,
+  dragSlop: 10,
 };
 
 interface Base {
@@ -78,10 +67,6 @@ export type GestureAction =
   | { type: 'capture' }
   | { type: 'release' }
   | { type: 'haptic'; kind: 'hold' | 'speed' }
-  | { type: 'scrubStart'; x: number; y: number; t: number }
-  | { type: 'scrubMove'; x: number; y: number; t: number }
-  /** seek: jump reading to the reading line (false when the gesture was cancelled rather than released). */
-  | { type: 'scrubEnd'; seek: boolean }
   | { type: 'rateStart'; x: number; y: number; t: number }
   | { type: 'rateMove'; x: number; y: number; t: number }
   | { type: 'rateEnd' };
@@ -91,8 +76,6 @@ export interface FeedResult {
   /** The wiring should preventDefault() the DOM event (blocks native scroll / zoom / synthetic click). */
   preventDefault: boolean;
 }
-
-interface LastTap { t: number; x: number; y: number; playingBefore: boolean }
 
 export class GestureRecognizer {
   private cfg: RecognizerConfig;
@@ -104,11 +87,9 @@ export class GestureRecognizer {
   private lastX = 0;
   private lastY = 0;
   private deadline: number | null = null;
-  private secondTap = false;
-  private lastTap: LastTap | null = null;
-  /** held/scrubbing: was playing before the hold. speed: state to restore on release. */
+  /** Was playing before the hold: what release goes back to. */
   private resume = false;
-  /** Finger y when the hold activated; scrub starts scrubSlop away from it. */
+  /** Finger position when the hold activated; the speed gesture starts dragSlop away from it. */
   private holdY = 0;
   private holdX = 0;
 
@@ -120,7 +101,7 @@ export class GestureRecognizer {
   get activeIds(): number[] { return [...this.ids]; }
   get primaryId(): number | null { return this.primary; }
   /** True while we own the touch sequence. */
-  get captured(): boolean { return this._phase === 'held' || this._phase === 'scrubbing' || this._phase === 'speed'; }
+  get captured(): boolean { return this._phase === 'held' || this._phase === 'speed'; }
 
   feed(ev: GestureEvent): FeedResult {
     const out: GestureAction[] = [];
@@ -137,24 +118,19 @@ export class GestureRecognizer {
         if (this._phase === 'idle') {
           if (ev.interactive || ev.flingCatch) {
             this._phase = 'native';
-            this.lastTap = null;
             break;
           }
           this.primary = ev.id;
           this.x0 = this.lastX = ev.x;
           this.y0 = this.lastY = ev.y;
-          const lt = this.lastTap;
-          this.secondTap = !!lt
-            && ev.t - lt.t <= this.cfg.doubleTapMs
-            && Math.hypot(ev.x - lt.x, ev.y - lt.y) <= this.cfg.doubleTapSlop;
-          this.deadline = ev.t + (this.secondTap ? this.cfg.speedDwellMs : this.cfg.holdMs);
+          this.deadline = ev.t + this.cfg.holdMs;
           out.push({ type: 'timer', at: this.deadline });
           this._phase = 'pending';
         } else if (this._phase === 'pending') {
           // Second finger before classification: pinch / two-finger scroll. Hands off.
           this.toNative(out);
         } else if (this.captured) {
-          // Extra fingers during a captured gesture are ignored (a stray palm must not end a scrub).
+          // Extra fingers during a captured gesture are ignored (a stray palm must not end it).
           pd = true;
         }
         break;
@@ -179,14 +155,15 @@ export class GestureRecognizer {
           }
           pd = true;
           if (this._phase === 'held') {
-            if (Math.hypot(ev.x - this.holdX, ev.y - this.holdY) > this.cfg.scrubSlop) {
-              this._phase = 'scrubbing';
-              out.push({ type: 'mode', mode: 'scrubbing' });
+            if (Math.hypot(ev.x - this.holdX, ev.y - this.holdY) > this.cfg.dragSlop) {
+              // The hold paused; the speed gesture plays, so the new speed is heard while it is chosen.
+              this._phase = 'speed';
+              if (!ev.playing) out.push({ type: 'play' });
+              out.push({ type: 'mode', mode: 'speed' });
               // Anchored HERE (not at the hold point) so crossing the slop does not jump.
-              out.push({ type: 'scrubStart', x: ev.x, y: ev.y, t: ev.t });
+              out.push({ type: 'rateStart', x: ev.x, y: ev.y, t: ev.t });
+              out.push({ type: 'haptic', kind: 'speed' });
             }
-          } else if (this._phase === 'scrubbing') {
-            out.push({ type: 'scrubMove', x: ev.x, y: ev.y, t: ev.t });
           } else {
             out.push({ type: 'rateMove', x: ev.x, y: ev.y, t: ev.t });
           }
@@ -202,10 +179,9 @@ export class GestureRecognizer {
           break;
         }
         if (this._phase === 'pending') {
-          // A tap. Act immediately — no double-tap wait. See activate() for how the speed gesture undoes it.
+          // A tap.
           this.clearTimer(out);
           out.push({ type: ev.playing ? 'pause' : 'play' });
-          this.lastTap = { t: ev.t, x: this.x0, y: this.y0, playingBefore: ev.playing };
         } else if (this.captured) {
           this.finish(out, true);
           pd = true; // swallow the synthetic click
@@ -227,7 +203,6 @@ export class GestureRecognizer {
         }
         if (this._phase === 'pending') this.clearTimer(out);
         else if (this.captured) this.finish(out, false);
-        this.lastTap = null;
         this.primary = null;
         this._phase = this.ids.size ? 'native' : 'idle';
         break;
@@ -242,42 +217,27 @@ export class GestureRecognizer {
     return { actions: out, preventDefault: pd };
   }
 
-  /** The stillness deadline passed: pending becomes a hold, or (second tap) the speed gesture. */
-  private activate(t: number, playing: boolean, out: GestureAction[]): void {
+  /** The stillness deadline passed: pending becomes a hold, which pauses. */
+  private activate(_t: number, playing: boolean, out: GestureAction[]): void {
     this.deadline = null;
     this.holdX = this.lastX;
     this.holdY = this.lastY;
     out.push({ type: 'capture' });
-    if (this.secondTap && this.lastTap) {
-      // The first tap already toggled playback. The speed gesture is net-zero on play/pause:
-      // make sure we are playing while adjusting (so the change is audible) and put back whatever
-      // was there before the first tap on release.
-      this._phase = 'speed';
-      this.resume = this.lastTap.playingBefore;
-      if (!playing) out.push({ type: 'play' });
-      out.push({ type: 'mode', mode: 'speed' });
-      out.push({ type: 'rateStart', x: this.lastX, y: this.lastY, t });
-      out.push({ type: 'haptic', kind: 'speed' });
-    } else {
-      this._phase = 'held';
-      this.resume = playing;
-      if (playing) out.push({ type: 'pause' });
-      out.push({ type: 'mode', mode: 'held' });
-      out.push({ type: 'haptic', kind: 'hold' });
-    }
-    this.lastTap = null;
+    this._phase = 'held';
+    this.resume = playing;
+    if (playing) out.push({ type: 'pause' });
+    out.push({ type: 'mode', mode: 'held' });
+    out.push({ type: 'haptic', kind: 'hold' });
   }
 
-  /** End a captured gesture. released=false means cancelled (no seek). */
-  private finish(out: GestureAction[], released: boolean): void {
+  /** End a captured gesture and put playback back to what it was before the hold. */
+  private finish(out: GestureAction[], _released: boolean): void {
     if (this._phase === 'speed') {
       out.push({ type: 'rateEnd' });
       out.push({ type: 'mode', mode: 'idle' });
       out.push({ type: 'release' });
-      if (!this.resume) out.push({ type: 'pause' });
+      if (!this.resume) out.push({ type: 'pause' }); // it was playing only to make the change audible
     } else {
-      // Seek BEFORE going idle: the view only auto-scrolls in 'idle', so it must already know the new word.
-      if (this._phase === 'scrubbing') out.push({ type: 'scrubEnd', seek: released });
       out.push({ type: 'mode', mode: 'idle' });
       out.push({ type: 'release' });
       if (this.resume) out.push({ type: 'play' });
@@ -286,7 +246,6 @@ export class GestureRecognizer {
 
   private toNative(out: GestureAction[]): void {
     this.clearTimer(out);
-    this.lastTap = null;
     this.primary = null;
     this._phase = 'native';
   }

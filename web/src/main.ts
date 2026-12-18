@@ -1,6 +1,6 @@
 /**
  * Integration: entry screen -> /api/extract -> view + player + gestures.
- * The article URL is the page's own path (see link.ts) so reload and the back button work; ?scrub=N sets the scrub gain; ?live=1 reads the live page instead of the archived copy.
+ * The article URL is the page's own path (see link.ts) so reload and the back button work; ?live=1 reads the live page instead of the archived copy.
  */
 import { tokenize, type ApiError, type ReaderDocument, type VoiceRef } from '../../shared/contracts.ts';
 import { renderEntry, renderReader, TOGGLE_EVENT } from './view/index.ts';
@@ -45,9 +45,7 @@ function open(doc: ReaderDocument) {
     view.setCurrentWord(s.status === 'idle' ? null : s.wordIndex);
     if (s.rate !== lastRate) { lastRate = s.rate; try { localStorage.setItem(RATE_KEY, String(s.rate)); } catch { /* optional */ } }
   });
-  // ?scrub=N tunes how many screens a full-screen drag scrolls while holding (default 4).
-  const scrub = Number(params.get('scrub'));
-  attachGesturesWith({ view, player }, scrub > 0 ? { scrub: { viewportsPerScreen: scrub } } : {});
+  attachGesturesWith({ view, player });
   attachOutline({ doc, words, view, player });
   attachAsk({ doc, words, view });
   trackReading(doc, words, player, view);

@@ -16,15 +16,13 @@ const debugEl = document.createElement('div');
 debugEl.className = 'mv-debug';
 mount.appendChild(debugEl);
 
-let dbg: GestureDebug = { phase: 'idle', actions: [], scrubTarget: null, geometry: null };
+let dbg: GestureDebug = { phase: 'idle', actions: [] };
 const render = () => {
   const s = player.getState();
   const max = view.scroller.scrollHeight - view.scroller.clientHeight;
   debugEl.textContent =
     `machine: ${dbg.phase}   mode: ${view.mode}   player: ${s.status}  rate ${s.rate.toFixed(2)}\n`
-    + `word ${s.wordIndex}/${s.wordCount}   scrollTop ${view.scroller.scrollTop.toFixed(0)}/${max}`
-    + (dbg.scrubTarget !== null ? `  target ${dbg.scrubTarget.toFixed(0)}` : '') + '\n'
-    + (dbg.geometry ? `edges ${dbg.geometry.top.toFixed(0)}..${dbg.geometry.bottom.toFixed(0)}  ` : '')
+    + `word ${s.wordIndex}/${s.wordCount}   scrollTop ${view.scroller.scrollTop.toFixed(0)}/${max}` + '\n'
     + `actions: ${dbg.actions.join(' ')}`;
 };
 

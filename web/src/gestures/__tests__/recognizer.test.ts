@@ -13,7 +13,7 @@ function rig(startPlaying = true) {
     for (const a of actions) {
       if (a.type === 'play') playing = true;
       if (a.type === 'pause') playing = false;
-      log.push(a.type === 'mode' ? `mode:${a.mode}` : a.type === 'scrubEnd' ? `scrubEnd:${a.seek}` : a.type);
+      log.push(a.type === 'mode' ? `mode:${a.mode}` : a.type);
     }
   };
   const send = (ev: Record<string, unknown>) => {
@@ -75,13 +75,13 @@ test('drift inside slop still becomes a hold; uncancelable move does not', () =>
   assert.equal(q.m.phase, 'native');
 });
 
-test('hold pauses, release without drag resumes without seeking', () => {
+test('hold pauses, release without drag resumes', () => {
   const r = rig(true);
   r.down(0);
   r.timer(250);
   assert.deepEqual(r.take(), ['timer', 'capture', 'pause', 'mode:held', 'haptic']);
   assert.equal(r.playing, false);
-  r.move(300, 102, 303); // jitter below scrub slop
+  r.move(300, 102, 303); // jitter below the drag slop
   assert.equal(r.m.phase, 'held');
   assert.equal(r.pd, true, 'moves are ours once held');
   r.up(900);
@@ -99,16 +99,28 @@ test('hold while paused stays paused on release', () => {
   assert.equal(r.playing, false);
 });
 
-test('hold + drag scrubs; release seeks then resumes, seek before idle', () => {
+test('hold + drag sets the speed while playing; release keeps playing', () => {
   const r = rig(true);
   r.down(0); r.timer(250); r.take();
-  r.move(300, 100, 320);
-  assert.deepEqual(r.take(), ['mode:scrubbing', 'scrubStart']);
-  r.move(320, 100, 400);
-  assert.deepEqual(r.take(), ['scrubMove']);
+  assert.equal(r.playing, false, 'the hold paused');
+  r.move(300, 100, 280);
+  assert.deepEqual(r.take(), ['play', 'mode:speed', 'rateStart', 'haptic']);
+  assert.equal(r.playing, true, 'audible while the speed is chosen');
+  r.move(320, 100, 200);
+  assert.deepEqual(r.take(), ['rateMove']);
   assert.equal(r.pd, true);
-  r.up(500, 100, 400);
-  assert.deepEqual(r.take(), ['scrubEnd:true', 'mode:idle', 'release', 'play']);
+  r.up(500, 100, 200);
+  assert.deepEqual(r.take(), ['rateEnd', 'mode:idle', 'release']);
+  assert.equal(r.playing, true);
+});
+
+test('hold + drag from paused: plays during the change, returns to paused', () => {
+  const r = rig(false);
+  r.down(0); r.timer(250); r.move(300, 100, 280);
+  assert.equal(r.m.phase, 'speed');
+  assert.equal(r.playing, true);
+  r.up(900, 100, 280);
+  assert.equal(r.playing, false);
 });
 
 test('late timer: an up after the deadline is a hold release, not a tap', () => {
@@ -119,63 +131,24 @@ test('late timer: an up after the deadline is a hold release, not a tap', () => 
   assert.equal(r.playing, true);
 });
 
-test('double-tap-hold from playing: speed mode, playback on, stays playing after', () => {
-  const r = rig(true);
-  r.down(0); r.up(70);
-  assert.equal(r.playing, false, 'first tap acted immediately');
-  r.down(200); // second touch, same spot, within window
-  r.timer(350);
-  assert.equal(r.m.phase, 'speed');
-  assert.equal(r.playing, true, 'first tap undone so the change is audible');
-  assert.deepEqual(r.take().slice(-6), ['timer', 'capture', 'play', 'mode:speed', 'rateStart', 'haptic']);
-  r.move(400, 100, 250);
-  assert.deepEqual(r.take(), ['rateMove']);
-  assert.equal(r.pd, true);
-  r.up(900, 100, 250);
-  assert.deepEqual(r.take(), ['rateEnd', 'mode:idle', 'release']);
-  assert.equal(r.playing, true);
-});
-
-test('double-tap-hold from paused: plays during adjust, returns to paused', () => {
-  const r = rig(false);
-  r.down(0); r.up(70);
-  assert.equal(r.playing, true);
-  r.down(200); r.timer(350);
-  assert.equal(r.m.phase, 'speed');
-  r.up(900);
-  assert.equal(r.playing, false);
-});
-
-test('quick double tap is just two toggles', () => {
+test('quick double tap is just two toggles; a second touch held is an ordinary hold', () => {
   const r = rig(true);
   r.down(0); r.up(60); r.down(160); r.up(220);
   assert.equal(r.playing, true);
   assert.equal(r.m.phase, 'idle');
+  r.down(1000); r.up(1060); r.down(1160); r.timer(1410);
+  assert.equal(r.m.phase, 'held');
 });
 
 test('tap then immediate flick is a native scroll and keeps the tap result', () => {
   const r = rig(true);
   r.down(0); r.up(60);
   r.down(180);
-  r.move(200, 100, 330); // moves before the dwell
+  r.move(200, 100, 330);
   assert.equal(r.m.phase, 'native');
-  r.timer(330);
-  r.up(400, 100, 500);
+  r.timer(430);
+  r.up(500, 100, 500);
   assert.equal(r.playing, false, 'the pause from the tap stands');
-});
-
-test('second touch too late or too far is an ordinary hold', () => {
-  const late = rig(true);
-  late.down(0); late.up(60); late.down(500);
-  late.move(700, 101, 301); // past the 150ms speed dwell, before the 250ms hold
-  assert.equal(late.m.phase, 'pending', 'no speed dwell for a late touch');
-  late.timer(750);
-  assert.equal(late.m.phase, 'held');
-
-  const far = rig(true);
-  far.down(0, 100, 300); far.up(60, 100, 300);
-  far.down(200, 100, 400); far.timer(450);
-  assert.equal(far.m.phase, 'held');
 });
 
 test('interactive targets and fling-catching touches are ignored entirely', () => {
@@ -204,28 +177,29 @@ test('second finger before classification hands off to the browser', () => {
   assert.equal(r.playing, true);
 });
 
-test('second finger during a scrub is ignored; primary release ends the scrub', () => {
+test('second finger during the speed gesture is ignored; primary release ends it', () => {
   const r = rig(true);
-  r.down(0); r.timer(250); r.move(300, 100, 330); r.take();
+  r.down(0); r.timer(250); r.move(300, 100, 270); r.take();
   r.send({ type: 'down', id: 2, t: 320, x: 250, y: 500 });
   assert.equal(r.pd, true);
   r.send({ type: 'move', id: 2, t: 330, x: 250, y: 520 });
   assert.equal(r.pd, true);
   assert.deepEqual(r.take(), []);
-  r.move(340, 100, 380);
-  assert.deepEqual(r.take(), ['scrubMove']);
-  r.up(400, 100, 380);
-  assert.deepEqual(r.take(), ['scrubEnd:true', 'mode:idle', 'release', 'play']);
+  r.move(340, 100, 220);
+  assert.deepEqual(r.take(), ['rateMove']);
+  r.up(400, 100, 220);
+  assert.deepEqual(r.take(), ['rateEnd', 'mode:idle', 'release']);
   assert.equal(r.m.phase, 'native', 'waits for the stray finger');
   r.send({ type: 'up', id: 2, t: 500, x: 250, y: 520 });
   assert.equal(r.m.phase, 'idle');
 });
 
-test('cancel mid-scrub restores playback without seeking; abort-all too', () => {
-  const r = rig(true);
-  r.down(0); r.timer(250); r.move(300, 100, 330); r.take();
+test('cancel mid-gesture puts playback back; abort-all too', () => {
+  const r = rig(false);
+  r.down(0); r.timer(250); r.move(300, 100, 270); r.take();
+  assert.equal(r.playing, true);
   r.send({ type: 'cancel', id: 1, t: 350 });
-  assert.deepEqual(r.take(), ['scrubEnd:false', 'mode:idle', 'release', 'play']);
+  assert.deepEqual(r.take(), ['rateEnd', 'mode:idle', 'release', 'pause']);
   assert.equal(r.m.phase, 'idle');
 
   const q = rig(true);
@@ -244,21 +218,4 @@ test('browser stole the scroll after activation: abort cleanly', () => {
   assert.equal(r.pd, false);
   r.up(500);
   assert.equal(r.m.phase, 'idle');
-});
-
-test('cancel during speed keeps net-zero play state', () => {
-  const r = rig(false);
-  r.down(0); r.up(60); r.down(150); r.timer(300);
-  assert.equal(r.playing, true);
-  r.send({ type: 'cancel', t: 400 });
-  assert.equal(r.playing, false);
-  assert.equal(r.m.phase, 'idle');
-});
-
-test('a tap after a cancelled gesture cannot arm the speed gesture', () => {
-  const r = rig(true);
-  r.down(0); r.up(60);
-  r.send({ type: 'cancel', t: 100 });
-  r.down(150); r.timer(400);
-  assert.equal(r.m.phase, 'held', 'a plain hold, not speed');
 });
