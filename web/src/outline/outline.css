@@ -85,12 +85,12 @@
   font: 500 11px/20px var(--rd-font-ui); letter-spacing: 0.2px; text-transform: uppercase;
   color: var(--rd-text);
 }
-/* A title, led by the line it replaced. */
+/* A title, with the line it replaced still on its right: the lines stay where they were and the titles grow out of them. */
 .ol-row {
-  flex: none; display: flex; align-items: center; gap: 10px; width: 100%;
+  flex: none; display: flex; flex-direction: row-reverse; align-items: center; gap: 10px; width: 100%;
   margin: 0; padding: 6px 8px; border: 0; border-radius: 6px;
   background: none; color: var(--rd-muted);
-  font: 400 15px/20px var(--rd-font-ui); text-align: left;
+  font: 400 15px/20px var(--rd-font-ui); text-align: right;
   cursor: pointer;
   transition: color 0.25s cubic-bezier(0.19, 1, 0.22, 1), background-color 0.25s cubic-bezier(0.19, 1, 0.22, 1);
   animation: ol-in 0.35s ease both;
@@ -100,8 +100,8 @@
   background: var(--ol-faint);
   transition: background-color 0.25s cubic-bezier(0.19, 1, 0.22, 1);
 }
-.ol-row.l2::before { width: 9px; margin-right: 3px; }
-.ol-row.l3::before { width: 6px; margin-right: 6px; }
+.ol-row.l2::before { width: 9px; margin-left: 3px; }
+.ol-row.l3::before { width: 6px; margin-left: 6px; }
 .ol-row > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ol-row.l2, .ol-row.l3 { color: var(--ol-faint); }
 .ol-row.is-now, .ol-row.is-active, .ol:not(.is-scrubbing) .ol-row:hover { color: var(--rd-text); }
