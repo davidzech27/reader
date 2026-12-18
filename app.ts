@@ -13,9 +13,7 @@ const server = Bun.serve({
   port: Number(process.env.PORT ?? 8787),
   hostname: '0.0.0.0',
   idleTimeout: 120, // extraction of heavy pages and long speech blocks can take a while
-  // Production unless asked otherwise: its stylesheet and script names change with their content. The development
-  // names do not, so anything caching in between (a CDN, the phone) keeps serving old styles next to new code.
-  development: process.env.NODE_ENV === 'development',
+  development: process.env.NODE_ENV !== 'production',
   routes: {
     '/': index,
     '/*': index, // an article's address is the path itself: /https://example.com/post
