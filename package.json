@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bun --watch app.ts",
+    "dev": "NODE_ENV=development bun --watch app.ts",
     "start": "NODE_ENV=production bun app.ts",
     "test": "bun test web/src/gestures/__tests__ web/src/link.test.ts && bun server/extract/test.ts",
     "typecheck": "tsc --noEmit"
