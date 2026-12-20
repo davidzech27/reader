@@ -29,14 +29,28 @@ export interface LabSettings {
   holdMs: number;
   /** Selecting text: nowhere, with a mouse only, or everywhere (a hold then selects and no longer changes speed). */
   select: 'off' | 'mouse' | 'all';
+  /** Show what the gesture layer made of each touch (for finding out why something does not respond on a device). */
+  trace: boolean;
 }
 
 export const LAB_DEFAULTS: LabSettings = {
   wordDrag: true, wordGrab: 18, dragVoice: 'keeps', edgeZone: 90, edgeSpeed: 900, doubleTap: false,
-  peek: 'hold', peekPause: false, shrink: true, speedPause: false, holdMs: 250, select: 'off',
+  peek: 'hold', peekPause: false, shrink: true, speedPause: false, holdMs: 250, select: 'off', trace: false,
 };
 
 const KEY = 'reader.lab';
+let hud: HTMLElement | null = null;
+const lines: string[] = [];
+
+/** One line for the on-screen trace (Lab → "Show what each touch did"). */
+export function trace(text: string): void {
+  if (!current.trace) return;
+  lines.push(text);
+  while (lines.length > 9) lines.shift();
+  if (!hud) { hud = document.createElement('pre'); hud.className = 'lab-trace'; hud.setAttribute('aria-hidden', 'true'); }
+  if (!hud.isConnected) document.body.appendChild(hud);
+  hud.textContent = lines.join('\n');
+}
 const subs = new Set<() => void>();
 let current: LabSettings = load();
 
@@ -54,6 +68,8 @@ function paint(): void {
   c.toggle('lab-select-mouse', current.select === 'mouse');
   c.toggle('lab-select-all', current.select === 'all');
   c.toggle('lab-look', current.peek === 'look');
+  c.toggle('lab-drag', current.wordDrag);
+  if (!current.trace) hud?.remove();
 }
 paint();
 
@@ -92,6 +108,7 @@ const ROWS: Row[] = [
   { group: 'Holding' },
   { key: 'speedPause', kind: 'toggle', label: 'Voice waits while the speed changes' },
   { key: 'holdMs', kind: 'range', label: 'Stillness before a hold', min: 120, max: 600, step: 10, unit: 'ms' },
+  { key: 'trace', kind: 'toggle', label: 'Show what each touch did', hint: 'A running readout at the top of the screen.' },
   { key: 'select', kind: 'choice', label: 'Selecting text', hint: 'Everywhere: a hold selects text and no longer changes the speed.', options: [['off', 'off'], ['mouse', 'mouse'], ['all', 'everywhere']] },
 ];
 

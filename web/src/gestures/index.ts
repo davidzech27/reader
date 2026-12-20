@@ -17,7 +17,7 @@ import { GestureRecognizer } from './recognizer.ts';
 import type { GestureAction, GestureEvent, Phase, RecognizerConfig } from './recognizer.ts';
 import { RateMapper } from './rateMap.ts';
 import type { RateOptions } from './rateMap.ts';
-import { lab } from '../lab/index.ts';
+import { lab, trace } from '../lab/index.ts';
 
 export interface GestureDebug {
   phase: Phase;
@@ -122,20 +122,26 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
   function onLitWord(x: number, y: number): boolean {
     const s = lab.get();
     if (!s.wordDrag) return false;
-    const reach = s.wordGrab;
+    const d = litDistance(x, y);
+    trace(d == null ? `down ${Math.round(x)},${Math.round(y)} · no lit word on this page` : `down ${Math.round(x)},${Math.round(y)} · ${Math.round(d)}px from the lit word (reach ${s.wordGrab}) → ${d <= s.wordGrab ? 'ON it' : 'off it'}`);
+    return d != null && d <= s.wordGrab;
+  }
+  /** How far a point is from the lit word, or from the few words it has just left (0 = on one). null: nothing is lit. */
+  function litDistance(x: number, y: number): number | null {
     const lit = view.article.querySelector<HTMLElement>('.w.is-cur');
-    if (!lit) return false;
+    if (!lit) return null;
+    let best = Infinity;
     // The highlight moves on about three times a second: a finger aimed at it lands a word or two behind.
     // The few words it has just left count as well.
     const at = Number(lit.dataset.w);
     for (let i = Math.max(0, at - 4); i <= at + 1; i++) {
       for (const el of Array.from(view.article.querySelectorAll(`.w[data-w="${i}"]`))) {
         for (const r of Array.from(el.getClientRects())) {
-          if (x >= r.left - reach && x <= r.right + reach && y >= r.top - reach && y <= r.bottom + reach) return true;
+          best = Math.min(best, Math.max(r.left - x, x - r.right, r.top - y, y - r.bottom, 0));
         }
       }
     }
-    return false;
+    return best;
   }
 
   function seekAim(): void {
@@ -184,6 +190,7 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
         case 'play': if (!speedQuiet) player.play(); break;
         case 'pause': if (!speedQuiet) player.pause(); break;
         case 'seekStart':
+          trace('hold on the lit word → picked up');
           seek = { x: a.x, y: a.y, word: null, resume: false, raf: 0, last: now() };
           if (lab.get().dragVoice === 'pauses' && playing()) { seek.resume = true; player.pause(); }
           view.setInteractionMode('seeking');
@@ -200,6 +207,7 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
           win.cancelAnimationFrame(s.raf);
           view.holdWord?.(null);
           view.setInteractionMode('idle');
+          trace(a.commit ? (s.word == null ? 'dropped · no word under the finger' : `dropped · read from word ${s.word}`) : 'drag cancelled (the browser took the touch)');
           if (a.commit && s.word != null) player.seekToWord(s.word);
           if (s.resume) player.play();
           break;
@@ -217,6 +225,7 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
         case 'haptic': haptic(a.kind === 'hold' ? 12 : 18); break;
         case 'swipe': deps.onSwipe?.(a.dir); break;
         case 'rateStart':
+          trace('hold → speed');
           speedQuiet = lab.get().speedPause;
           speedResume = speedQuiet && playing();
           if (speedResume) player.pause();
@@ -253,15 +262,21 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
   }
 
   /* ── double tap on a word: read from it ── */
+  // A finger's two taps are slower and further apart than a mouse's two clicks.
+  const PAIR_MS = 450, PAIR_PX = 44;
   let lastTap: { t: number; x: number; y: number } | null = null;
   /** Called for a finger lifting; true if it was the second tap of a pair and has been dealt with. */
   function secondTap(x: number, y: number, t: number): boolean {
-    if (machine.phase !== 'pending' || !lab.get().doubleTap) { lastTap = null; return false; }
+    if (!lab.get().doubleTap) { lastTap = null; return false; }
+    if (machine.phase !== 'pending') { trace(`up · not a tap (${machine.phase})`); lastTap = null; return false; }
     const prev = lastTap;
     lastTap = { t, x, y };
-    if (!prev || t - prev.t > 340 || Math.hypot(x - prev.x, y - prev.y) > 32) return false;
+    if (prev) trace(`tap · ${Math.round(t - prev.t)}ms and ${Math.round(Math.hypot(x - prev.x, y - prev.y))}px after the last (a pair is within ${PAIR_MS}ms, ${PAIR_PX}px)`);
+    else trace('tap · first');
+    if (!prev || t - prev.t > PAIR_MS || Math.hypot(x - prev.x, y - prev.y) > PAIR_PX) return false;
     lastTap = null;
     const w = view.wordAtPoint(x, y);
+    trace(w == null ? 'pair · no word under it' : `pair · read from word ${w}`);
     if (w == null) return false;
     feed({ type: 'cancel', t, playing: playing() }); // not another play/pause
     player.seekToWord(w);
