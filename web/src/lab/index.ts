@@ -152,8 +152,26 @@ export function attachLab(root: HTMLElement): () => void {
   const off = lab.subscribe(draw);
   const show = (v: boolean) => { panel.hidden = !v; btn.setAttribute('aria-expanded', String(v)); el.classList.toggle('is-open', v); };
   btn.addEventListener('click', () => show(panel.hidden !== false));
-  const outside = (e: PointerEvent) => { if (!panel.hidden && !el.contains(e.target as Node)) show(false); };
+  // A press outside closes the panel and does nothing else: it must not also reach the page as a play / pause tap.
+  let swallow = false;
+  const outside = (e: Event) => {
+    if (e.type === 'click') { if (swallow) { swallow = false; e.stopPropagation(); e.preventDefault(); } return; }
+    if (panel.hidden || el.contains(e.target as Node)) { if (e.type !== 'touchstart') swallow = false; return; }
+    e.stopPropagation();
+    swallow = true;
+    if (e.type === 'pointerdown') show(false);
+  };
+  // touchstart comes after pointerdown for the same finger, so the panel is already hidden by then: remember the press.
+  const outsideTouch = (e: Event) => { if (swallow) e.stopPropagation(); };
   document.addEventListener('pointerdown', outside, true);
+  document.addEventListener('touchstart', outsideTouch, true);
+  document.addEventListener('click', outside, true);
   root.appendChild(el);
-  return () => { off(); document.removeEventListener('pointerdown', outside, true); el.remove(); };
+  return () => {
+    off();
+    document.removeEventListener('pointerdown', outside, true);
+    document.removeEventListener('touchstart', outsideTouch, true);
+    document.removeEventListener('click', outside, true);
+    el.remove();
+  };
 }
