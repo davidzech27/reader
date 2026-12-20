@@ -92,7 +92,10 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   const pop = document.createElement('div');
   pop.className = 'ol-pop';
   pop.appendChild(panel);
-  nav.append(ticks, pop);
+  const chip = document.createElement('div'); // the title under the finger, when the card has thinned out
+  chip.className = 'ol-chip';
+  chip.setAttribute('aria-hidden', 'true');
+  nav.append(ticks, pop, chip);
   root.appendChild(nav);
 
   interface Item { entry: OutlineEntry; word: number; tick: HTMLElement; row: HTMLButtonElement }
@@ -216,11 +219,15 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     if (same(t, active)) return;
     if (active?.kind === 'row' && items[active.i]) { items[active.i].tick.classList.remove('is-active'); items[active.i].row.classList.remove('is-active'); }
     active = t;
+    nav.dataset.on = t?.kind ?? ''; // which half of the card the finger is on (the other steps aside on narrow screens)
     if (t?.kind === 'row') {
       const it = items[t.i];
       it.tick.classList.add('is-active');
       it.row.classList.add('is-active');
       it.row.scrollIntoView({ block: 'nearest' });
+      const r = it.row.getBoundingClientRect();
+      chip.textContent = it.entry.title;
+      chip.style.top = `${r.top + r.height / 2 - nav.getBoundingClientRect().top}px`;
       if (page) {
         const { scroller, article } = page.view;
         const el = article.querySelector<HTMLElement>(`[data-block="${CSS.escape(it.entry.blockId)}"]`);
@@ -285,6 +292,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     const target = commit ? active : null;
     if (active?.kind === 'row' && items[active.i]) { items[active.i].tick.classList.remove('is-active'); items[active.i].row.classList.remove('is-active'); }
     active = null;
+    nav.dataset.on = '';
     if (!d.live) return null;
     page?.view.setInteractionMode('idle');
     if (target?.kind === 'row') go(target.i);

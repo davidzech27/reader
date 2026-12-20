@@ -170,23 +170,34 @@
 .ol.is-open .ol-pop.is-pinned { transition-delay: 0s; }
 
 /* Narrow screens, finger down: the card would hide the page being peeked at, so it thins out to what the finger
-   needs — the level buttons, a dash per section, and the title of the section under the finger. Nothing moves: only
-   the card's surface and the other titles fade (after a beat, so a plain tap does not flicker). */
+   needs. On the titles: a dash per section at the screen edge, where the lines sit when the card is closed, and the
+   title of the section under the finger. On the level buttons: just the buttons. Nothing changes size, so the finger
+   stays on the same targets; the rest only fades (after a beat, so a plain tap does not flicker). */
 @media (max-width: 720px) {
   .ol-panel { transition: background-color 0.18s ease 0.12s, border-color 0.18s ease 0.12s, box-shadow 0.18s ease 0.12s; }
-  .ol-row > span { transition: opacity 0.18s ease 0.12s; }
+  .ol-row > span, .ol-levels, .ol-list { transition: opacity 0.18s ease 0.12s, translate 0.18s ease 0.12s; }
+  .ol .ol-pop.is-pinned { transition: opacity 0.15s ease, visibility 0s linear 0.15s, translate 0.18s ease 0.12s; }
   .ol.is-scrubbing .ol-panel { background-color: transparent; border-color: transparent; box-shadow: none; }
+  /* 15px: from the dashes' place inside the card out to the lines' place at the edge. The buttons stay put. */
+  .ol.is-scrubbing .ol-pop { translate: 15px 0; }
+  .ol.is-scrubbing .ol-levels { translate: -15px 0; box-shadow: 0 0 0 1px var(--rd-hairline), 0 2px 4px -1px rgba(0, 0, 0, 0.08); }
+  .ol.is-scrubbing[data-on="row"] .ol-levels { opacity: 0; }
+  .ol.is-scrubbing[data-on="level"] .ol-list { opacity: 0; }
   .ol.is-scrubbing .ol-row { background: none; }
   .ol.is-scrubbing .ol-row > span { opacity: 0; }
-  .ol.is-scrubbing .ol-row.is-active > span {
-    opacity: 1; transition-delay: 0s;
-    flex: 0 1 auto; margin-left: auto; padding: 4px 10px; margin-block: -4px;
-    border: 1px solid var(--rd-hairline); border-radius: 8px;
-    background: var(--rd-float-solid); color: var(--rd-text);
-    box-shadow: 0 2px 4px -1px rgba(0, 0, 0, 0.08);
-  }
   .ol.is-scrubbing .ol-row::before { background: var(--rd-muted); }
   .ol.is-scrubbing .ol-row.is-now::before { background: var(--rd-text); }
   .ol.is-scrubbing .ol-row.is-active::before { background: var(--rd-text); }
-  .ol.is-scrubbing .ol-levels { box-shadow: 0 0 0 1px var(--rd-hairline), 0 2px 4px -1px rgba(0, 0, 0, 0.08); }
+  /* The title under the finger, beside its dash, as wide as it needs (it sits outside the card, which would clip it). */
+  .ol.is-scrubbing[data-on="row"] .ol-chip { opacity: 1; }
+}
+.ol-chip {
+  position: absolute; right: calc(var(--rd-safe-r) + 30px); top: 0; translate: 0 -50%;
+  width: max-content; max-width: calc(100vw - 56px - var(--rd-safe-l) - var(--rd-safe-r)); box-sizing: border-box;
+  padding: 5px 12px;
+  border: 1px solid var(--rd-hairline); border-radius: 8px;
+  background: var(--rd-float-solid); color: var(--rd-text);
+  font: 400 15px/20px var(--rd-font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: 0 2px 4px -1px rgba(0, 0, 0, 0.08);
+  opacity: 0; pointer-events: none;
 }
