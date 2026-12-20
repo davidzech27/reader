@@ -289,6 +289,19 @@
   transition-timing-function: cubic-bezier(0.25, 0.6, 0.3, 1);
 }
 .rd-marker.is-on { opacity: 1; }
+/* The word being dragged to: a lifted copy of the marker; the voice's own goes faint. */
+.rd-marker.rd-held { transition: none; box-shadow: inset 0 0 0 1.5px var(--rd-marker-edge), 0 3px 10px -2px rgba(0, 0, 0, 0.25); }
+.rd-root.is-holding .rd-marker:not(.rd-held) { opacity: 0.35; }
+.rd-held-chip {
+  position: absolute; z-index: 8; transform: translateX(-50%);
+  display: flex; gap: 0.35em; max-width: calc(100% - 16px); box-sizing: border-box;
+  padding: 7px 12px; border: 1px solid var(--rd-hairline); border-radius: 10px;
+  background: var(--rd-float-solid); color: var(--rd-muted);
+  font: 400 0.9rem/1.2 var(--rd-font-body); white-space: nowrap; overflow: hidden;
+  box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.3); pointer-events: none;
+}
+.rd-held-chip b { font-weight: 600; color: var(--rd-text); }
+.rd-held-chip span:empty { display: none; }
 .w.is-cur { color: var(--rd-text); }
 
 /* While playing, ink behind the marker goes quiet; ahead of it stays full strength.

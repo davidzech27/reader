@@ -14,6 +14,7 @@
  */
 import { isTextBlock, type Player, type ReaderDocument, type ReaderView, type Word } from '../../../shared/contracts.ts';
 import './outline.css';
+import { lab } from '../lab/index.ts';
 
 export interface OutlineEntry { blockId: string; level: 1 | 2 | 3; title: string; back?: true }
 type Source = (doc: ReaderDocument, onEntry: (e: OutlineEntry) => void, signal: AbortSignal) => Promise<void>;
@@ -28,13 +29,15 @@ export interface LevelSwitch {
   pick(level: number): void;
   /** Put the page back where the voice is. */
   cancel(): void;
+  /** The page has been left on a level or section the voice is not at (Lab: "look freely"). */
+  stay?(): void;
   subscribe(onChange: () => void): () => void;
 }
 export interface OutlineDeps {
   /** The element the outline lives in (the reader's root). */
   root: HTMLElement;
   /** Where the voice is, in the words of the page showing; seekToWord moves the voice there. */
-  player: Pick<Player, 'getState' | 'seekToWord' | 'subscribe'>;
+  player: Pick<Player, 'getState' | 'seekToWord' | 'subscribe' | 'play' | 'pause'>;
   levels?: LevelSwitch;
 }
 
@@ -267,7 +270,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   }
 
   /* ── press / slide / release ── */
-  let drag: { id: number; x: number; y: number; touch: boolean; live: boolean; peeked: boolean; startScroll: number; timer: number } | null = null;
+  let drag: { id: number; x: number; y: number; touch: boolean; live: boolean; peeked: boolean; startScroll: number; timer: number; resume: boolean } | null = null;
 
   function begin(): void {
     if (!drag || drag.live) return;
@@ -275,6 +278,9 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     pin();
     page?.view.setInteractionMode('scrubbing'); // the page stops following the voice while it is being looked around
     nav.classList.add('is-scrubbing');
+    nav.classList.toggle('is-thin', lab.get().shrink);
+    const st = player.getState().status;
+    if (lab.get().peekPause && (st === 'playing' || st === 'loading')) { drag.resume = true; player.pause(); }
   }
 
   function go(i: number): void {
@@ -294,11 +300,18 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     active = null;
     nav.dataset.on = '';
     if (!d.live) return null;
-    page?.view.setInteractionMode('idle');
-    if (target?.kind === 'row') go(target.i);
-    else if (target?.kind === 'level' && levels) levels.pick(target.i);
-    else if (d.peeked && levels) levels.cancel();
-    else if (page) page.view.scroller.scrollTop = d.startScroll;
+    if (target && lab.get().peek === 'look') {
+      // Look freely: the page stays where it was put; the voice is moved from the page ("Read from here"), not from here.
+      if (page?.view.stay) page.view.stay(); else page?.view.setInteractionMode('idle');
+      levels?.stay?.();
+    } else {
+      page?.view.setInteractionMode('idle');
+      if (target?.kind === 'row') go(target.i);
+      else if (target?.kind === 'level' && levels) levels.pick(target.i);
+      else if (d.peeked && levels) levels.cancel();
+      else if (page) page.view.scroller.scrollTop = d.startScroll;
+    }
+    if (d.resume) player.play();
     drawLevels();
     return target;
   }
@@ -308,7 +321,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     const touch = e.pointerType !== 'mouse';
     const onCard = !!(e.target as Element).closest?.('.ol-row, .ol-levels');
     if (!items.length && !onCard) { if (touch) { sticky = !sticky; setOpen(sticky); } return; } // nothing to slide along: a tap shows the card
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, touch, live: false, peeked: false, startScroll: page?.view.scroller.scrollTop ?? 0, timer: 0 };
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, touch, live: false, peeked: false, startScroll: page?.view.scroller.scrollTop ?? 0, timer: 0, resume: false };
     try { nav.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
     setOpen(true);
     // A mouse press, or a touch on the open card, acts at once; a touch on the ticks waits to see whether it is

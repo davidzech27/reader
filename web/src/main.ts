@@ -11,6 +11,7 @@ import { attachAsk } from './ask/index.ts';
 import { trackReading } from './history/index.ts';
 import { buildLevel, createLevelIndicator, fetchLevel, fetchShorter, fullLevel, sectionsFor, type Level } from './levels/index.ts';
 import { linkFor, readLocation } from './link.ts';
+import { attachLab, lab } from './lab/index.ts';
 
 const VOICE: VoiceRef = { provider: 'cartesia', voiceId: '25d7abcb-4d6d-4aca-adce-8a1c85620c8b', model: 'sonic-3' }; // Jessica — the user's pick from the blind ranker
 const RATE_KEY = 'reader.rate';
@@ -156,8 +157,35 @@ function open(full: ReaderDocument) {
     },
     pick: (t) => to(t),
     cancel() { showPage(voiceLvl); bring(player.getState().wordIndex); mark(); },
+    stay: () => mark(),
     subscribe(l) { levelSubs.add(l); return () => levelSubs.delete(l); },
   } });
+
+  // Lab, "look freely": the page can be somewhere the voice is not; these two bring them together again.
+  const hereUi = document.createElement('div');
+  hereUi.className = 'lab-here';
+  hereUi.dataset.gesture = 'native';
+  const readHere = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Read from here' });
+  const goBack = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Back' });
+  hereUi.append(readHere, goBack);
+  root0.appendChild(hereUi);
+  const viewRoot = () => view.scroller.parentElement!;
+  const markHere = () => hereUi.classList.toggle('is-on', lab.get().peek === 'look' && (pageLvl !== voiceLvl || viewRoot().classList.contains('is-away')));
+  const awayWatch = new MutationObserver(markHere); // the view says when the voice's place has left the screen
+  readHere.addEventListener('click', () => {
+    const w = view.wordAtReadingLine();
+    if (w == null) return;
+    voice.seekToWord(w);
+    player.play();
+    markHere();
+  });
+  goBack.addEventListener('click', () => {
+    if (pageLvl !== voiceLvl) { showPage(voiceLvl); bring(player.getState().wordIndex); mark(); }
+    else viewRoot().querySelector<HTMLElement>('.rd-return')?.click();
+    markHere();
+  });
+  lab.subscribe(markHere);
+  attachLab(root0);
 
   /** Bring a word of the page into view. */
   function bring(word: number): void {
@@ -177,7 +205,10 @@ function open(full: ReaderDocument) {
     detach = [attachGesturesWith({ view, player: voice, onSwipe: go }), attachAsk({ doc, words, view })];
     outlineUi.setPage({ doc, words, view, source: lvl === 0 ? outlineSource : headings });
     relay(player.getState());
-    (window as any).__reader = { doc, words, view, player, level: lvl, voiceLevel: voiceLvl, go }; // for debugging and automated checks
+    awayWatch.disconnect();
+    awayWatch.observe(viewRoot(), { attributes: true, attributeFilter: ['class'] });
+    markHere();
+    (window as any).__reader = { doc, words, view, player, level: lvl, voiceLevel: voiceLvl, go, lab }; // for debugging and automated checks
   }
 
   /** Move the voice to a level at a word of it, and the page with it. */
@@ -202,6 +233,7 @@ function open(full: ReaderDocument) {
   function mark(extra: { target?: number; progress?: number | null; error?: string; note?: string } = {}): void {
     indicator.set(voiceLvl, { count: levels.length, more: more(), share: share(voiceLvl), ...extra });
     for (const l of levelSubs) l();
+    markHere();
   }
 
   /** Write the level below the last one we have (once; later callers share the same attempt). */

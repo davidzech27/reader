@@ -179,23 +179,23 @@
   .ol-levels { transition: opacity 0.18s ease 0.12s, margin 0.18s ease 0.12s; }
   .ol-row { transition: color 0.25s cubic-bezier(0.19, 1, 0.22, 1), background-color 0.25s cubic-bezier(0.19, 1, 0.22, 1), padding 0.18s ease 0.12s; }
   .ol .ol-pop.is-pinned { transition: opacity 0.15s ease, visibility 0s linear 0.15s, padding 0.18s ease 0.12s; }
-  .ol.is-scrubbing .ol-panel { background-color: transparent; border-color: transparent; box-shadow: none; }
+  .ol.is-scrubbing.is-thin .ol-panel { background-color: transparent; border-color: transparent; box-shadow: none; }
   /* The dashes move from their place inside the card out to the lines' place at the edge: the space to the card's
      right is given up (6px beside it, 6px inside it, 3px in each row), and the buttons' margins take up the same 12px
      so they stay exactly where they were. */
-  .ol.is-scrubbing .ol-pop { padding-right: var(--rd-safe-r); }
-  .ol.is-scrubbing .ol-panel { padding-right: 0; }
-  .ol.is-scrubbing .ol-row { padding-right: 5px; }
-  .ol.is-scrubbing .ol-levels { margin-left: -6px; margin-right: 12px; box-shadow: inset 0 0 0 1px var(--rd-hairline); }
-  .ol.is-scrubbing[data-on="row"] .ol-levels { opacity: 0; }
-  .ol.is-scrubbing[data-on="level"] .ol-list { opacity: 0; }
-  .ol.is-scrubbing .ol-row { background: none; }
-  .ol.is-scrubbing .ol-row > span { opacity: 0; }
-  .ol.is-scrubbing .ol-row::before { background: var(--rd-muted); }
-  .ol.is-scrubbing .ol-row.is-now::before { background: var(--rd-text); }
-  .ol.is-scrubbing .ol-row.is-active::before { background: var(--rd-text); }
+  .ol.is-scrubbing.is-thin .ol-pop { padding-right: var(--rd-safe-r); }
+  .ol.is-scrubbing.is-thin .ol-panel { padding-right: 0; }
+  .ol.is-scrubbing.is-thin .ol-row { padding-right: 5px; }
+  .ol.is-scrubbing.is-thin .ol-levels { margin-left: -6px; margin-right: 12px; box-shadow: inset 0 0 0 1px var(--rd-hairline); }
+  .ol.is-scrubbing.is-thin[data-on="row"] .ol-levels { opacity: 0; }
+  .ol.is-scrubbing.is-thin[data-on="level"] .ol-list { opacity: 0; }
+  .ol.is-scrubbing.is-thin .ol-row { background: none; }
+  .ol.is-scrubbing.is-thin .ol-row > span { opacity: 0; }
+  .ol.is-scrubbing.is-thin .ol-row::before { background: var(--rd-muted); }
+  .ol.is-scrubbing.is-thin .ol-row.is-now::before { background: var(--rd-text); }
+  .ol.is-scrubbing.is-thin .ol-row.is-active::before { background: var(--rd-text); }
   /* The title under the finger, beside its dash, as wide as it needs (it sits outside the card, which would clip it). */
-  .ol.is-scrubbing[data-on="row"] .ol-chip { opacity: 1; }
+  .ol.is-scrubbing.is-thin[data-on="row"] .ol-chip { opacity: 1; }
 }
 .ol-chip {
   position: absolute; right: calc(var(--rd-safe-r) + 30px); top: 0; translate: 0 -50%;

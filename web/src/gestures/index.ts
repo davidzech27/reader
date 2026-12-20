@@ -17,6 +17,7 @@ import { GestureRecognizer } from './recognizer.ts';
 import type { GestureAction, GestureEvent, Phase, RecognizerConfig } from './recognizer.ts';
 import { RateMapper } from './rateMap.ts';
 import type { RateOptions } from './rateMap.ts';
+import { lab } from '../lab/index.ts';
 
 export interface GestureDebug {
   phase: Phase;
@@ -75,6 +76,13 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
   const lockOverflow = options.lockOverflow ?? true;
 
   const machine = new GestureRecognizer(options.recognizer);
+  // The Lab's switches apply live (an explicit option, as tests pass, wins).
+  const applyLab = () => {
+    const s = lab.get();
+    machine.configure({ holdMs: options.recognizer?.holdMs ?? s.holdMs, hold: options.recognizer?.hold ?? (s.select === 'all' ? 'native' : 'speed') });
+  };
+  applyLab();
+  const offLab = lab.subscribe(applyLab);
   const rateOpts: Partial<RateOptions> = { min: RATE_MIN, max: RATE_MAX, ...options.rate };
 
   /* ── one-time DOM setup ── */
@@ -107,7 +115,57 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
     try { win.navigator.vibrate?.(ms); } catch { /* not supported / not allowed */ }
   }
 
+  /* ── carrying the lit word to another word ── */
+  let seek: { x: number; y: number; word: number | null; resume: boolean; raf: number; last: number } | null = null;
+
+  /** Did this touch land on the lit word (or within reach of it)? */
+  function onLitWord(x: number, y: number): boolean {
+    const s = lab.get();
+    if (!s.wordDrag) return false;
+    const reach = s.wordGrab;
+    const lit = view.article.querySelector<HTMLElement>('.w.is-cur');
+    if (!lit) return false;
+    // The highlight moves on about three times a second: a finger aimed at it lands a word or two behind.
+    // The few words it has just left count as well.
+    const at = Number(lit.dataset.w);
+    for (let i = Math.max(0, at - 4); i <= at + 1; i++) {
+      for (const el of Array.from(view.article.querySelectorAll(`.w[data-w="${i}"]`))) {
+        for (const r of Array.from(el.getClientRects())) {
+          if (x >= r.left - reach && x <= r.right + reach && y >= r.top - reach && y <= r.bottom + reach) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function seekAim(): void {
+    if (!seek) return;
+    const w = view.wordAtPoint(seek.x, seek.y);
+    if (w != null) seek.word = w;
+    if (seek.word != null) view.holdWord?.(seek.word, seek.x, seek.y);
+  }
+
+  /** Near the top or bottom edge the page scrolls under the finger, faster the nearer the edge. */
+  function seekTick(t: number): void {
+    if (!seek) return;
+    const dt = Math.min(64, t - seek.last) / 1000;
+    seek.last = t;
+    const { edgeZone, edgeSpeed } = lab.get();
+    const r = scroller.getBoundingClientRect();
+    const top = Math.max(0, r.top), bottom = Math.min(win.innerHeight, r.bottom);
+    const up = top + edgeZone - seek.y, down = seek.y - (bottom - edgeZone);
+    const push = up > 0 ? -Math.min(1, up / edgeZone) : down > 0 ? Math.min(1, down / edgeZone) : 0;
+    if (push) {
+      const before = scroller.scrollTop;
+      scroller.scrollTop = before + push * Math.abs(push) * edgeSpeed * dt; // eased: gentle at the band's inner edge
+      if (scroller.scrollTop !== before) seekAim();
+    }
+    seek.raf = win.requestAnimationFrame(seekTick);
+  }
+
   /* ── action executor ── */
+  let speedResume = false; // the voice was stopped for the speed gesture and goes on after it
+  let speedQuiet = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const recent: string[] = [];
 
@@ -123,8 +181,29 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
           if (timer !== null) clearTimeout(timer);
           timer = null;
           break;
-        case 'play': player.play(); break;
-        case 'pause': player.pause(); break;
+        case 'play': if (!speedQuiet) player.play(); break;
+        case 'pause': if (!speedQuiet) player.pause(); break;
+        case 'seekStart':
+          seek = { x: a.x, y: a.y, word: null, resume: false, raf: 0, last: now() };
+          if (lab.get().dragVoice === 'pauses' && playing()) { seek.resume = true; player.pause(); }
+          view.setInteractionMode('seeking');
+          seekAim();
+          seek.raf = win.requestAnimationFrame(seekTick);
+          break;
+        case 'seekMove':
+          if (seek) { seek.x = a.x; seek.y = a.y; seekAim(); }
+          break;
+        case 'seekEnd': {
+          const s = seek;
+          seek = null;
+          if (!s) break;
+          win.cancelAnimationFrame(s.raf);
+          view.holdWord?.(null);
+          view.setInteractionMode('idle');
+          if (a.commit && s.word != null) player.seekToWord(s.word);
+          if (s.resume) player.play();
+          break;
+        }
         case 'mode': view.setInteractionMode(a.mode); break;
         case 'capture':
           scroller.setAttribute('data-rg-captured', '');
@@ -138,6 +217,9 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
         case 'haptic': haptic(a.kind === 'hold' ? 12 : 18); break;
         case 'swipe': deps.onSwipe?.(a.dir); break;
         case 'rateStart':
+          speedQuiet = lab.get().speedPause;
+          speedResume = speedQuiet && playing();
+          if (speedResume) player.pause();
           lastRate = player.getState().rate;
           rateMapper = new RateMapper(lastRate, a.y, rateOpts);
           view.setRatePreview(lastRate);
@@ -154,6 +236,9 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
           break;
         }
         case 'rateEnd':
+          if (speedResume) player.play();
+          speedResume = false;
+          // speedQuiet stays set until the gesture's last action has run (see the end of run()).
           rateMapper = null;
           view.setRatePreview(null); // the rate itself stays as last set
           break;
@@ -163,7 +248,25 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
         if (recent.length > 8) recent.shift();
       }
     }
+    if (machine.phase !== 'speed') speedQuiet = false;
     options.onDebug?.({ phase: machine.phase, actions: recent });
+  }
+
+  /* ── double tap on a word: read from it ── */
+  let lastTap: { t: number; x: number; y: number } | null = null;
+  /** Called for a finger lifting; true if it was the second tap of a pair and has been dealt with. */
+  function secondTap(x: number, y: number, t: number): boolean {
+    if (machine.phase !== 'pending' || !lab.get().doubleTap) { lastTap = null; return false; }
+    const prev = lastTap;
+    lastTap = { t, x, y };
+    if (!prev || t - prev.t > 340 || Math.hypot(x - prev.x, y - prev.y) > 32) return false;
+    lastTap = null;
+    const w = view.wordAtPoint(x, y);
+    if (w == null) return false;
+    feed({ type: 'cancel', t, playing: playing() }); // not another play/pause
+    player.seekToWord(w);
+    player.play();
+    return true;
   }
 
   function feed(ev: GestureEvent): boolean {
@@ -225,6 +328,7 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
       feed({
         type: 'down', id: t.identifier, x: t.clientX, y: t.clientY, t: ts(e), playing: playing(),
         interactive: interactive(t.target), flingCatch: caught, noSwipe: noSwipe(t.target, t.clientX),
+        onWord: first && onLitWord(t.clientX, t.clientY),
       });
     }
   }
@@ -246,6 +350,7 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
   function onTouchEnd(e: TouchEvent): void {
     let pd = false;
     for (const t of Array.from(e.changedTouches)) {
+      if (t.identifier === machine.primaryId && secondTap(t.clientX, t.clientY, ts(e))) { pd = true; continue; }
       if (feed({ type: 'up', id: t.identifier, x: t.clientX, y: t.clientY, t: ts(e), playing: playing() })) pd = true;
     }
     if (pd) {
@@ -270,6 +375,8 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
 
   function onPointerDown(e: PointerEvent): void {
     if (e.pointerType !== 'mouse' || e.button !== 0 || mouseDown) return;
+    // The mouse selects text (Lab): presses on the article are the browser's, and a plain click still plays / pauses.
+    if (lab.get().select !== 'off' && !onLitWord(e.clientX, e.clientY) && e.target instanceof win.Element && view.article.contains(e.target)) { mouseSelect = !interactive(e.target); return; }
     mouseDown = true;
     win.addEventListener('pointermove', onPointerMove);
     win.addEventListener('pointerup', onPointerUp);
@@ -277,6 +384,7 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
     feed({
       type: 'down', id: MOUSE_ID, x: e.clientX, y: e.clientY, t: ts(e), playing: playing(),
       interactive: interactive(e.target), noSwipe: noSwipe(e.target, e.clientX),
+      onWord: onLitWord(e.clientX, e.clientY),
     });
   }
 
@@ -295,6 +403,7 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
   function onPointerUp(e: PointerEvent): void {
     if (e.pointerType !== 'mouse') return;
     endMouse();
+    if (secondTap(e.clientX, e.clientY, ts(e))) { suppressClickUntil = now() + 50; return; }
     if (feed({ type: 'up', id: MOUSE_ID, x: e.clientX, y: e.clientY, t: ts(e), playing: playing() })) {
       suppressClickUntil = now() + 50;
     }
@@ -319,7 +428,13 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
   function onDragStart(e: Event): void {
     if (ours()) e.preventDefault();
   }
+  let mouseSelect = false;
   function onClick(e: Event): void {
+    if (mouseSelect) {
+      mouseSelect = false;
+      if (win.getSelection()?.isCollapsed !== false) { if (playing()) player.pause(); else player.play(); }
+      return;
+    }
     // The click synthesised after a hold / speed gesture must not reach anything.
     if (now() < suppressClickUntil) {
       suppressClickUntil = 0;
@@ -356,6 +471,7 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
 
   return function detach(): void {
     abortAll();
+    offLab();
     if (timer !== null) clearTimeout(timer);
     el.removeEventListener('touchstart', onTouchStart);
     el.removeEventListener('touchmove', onTouchMove);

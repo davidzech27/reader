@@ -230,7 +230,8 @@ export type InteractionMode =
   | 'idle'        // normal playback / native scrolling
   | 'held'        // finger held still: playback paused
   | 'scrubbing'   // the article is following a drag along the outline
-  | 'speed';      // double-tap-hold-drag: adjusting rate
+  | 'speed'       // hold-and-drag: adjusting rate
+  | 'seeking';    // the lit word is being dragged to another word
 
 /**
  * DOM contract of the rendered article (so gestures/player can rely on it without importing view code):
@@ -254,6 +255,13 @@ export interface ReaderView {
   setInteractionMode(mode: InteractionMode): void;
   /** Show the speed HUD with this rate, or hide it with null. */
   setRatePreview(rate: number | null): void;
+  /**
+   * Show a second, lifted highlight on a word (the one being dragged to), with the word and its neighbours in a chip
+   * above the finger at (x, y). null puts it away. The voice's own highlight is not touched.
+   */
+  holdWord?(index: number | null, x?: number, y?: number): void;
+  /** Leave a non-idle mode WITHOUT going back to the voice's word: the page stays where the reader put it. */
+  stay?(): void;
   /** Reflect playback status in chrome (play/pause affordance, loading, progress). */
   setPlayerState(state: PlayerState): void;
   destroy(): void;

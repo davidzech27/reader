@@ -1,0 +1,35 @@
+/* Lab: the playground button (bottom left) and its panel of switches. */
+.lab { position: absolute; z-index: 9; left: calc(var(--rd-safe-l, 0px) + 10px); bottom: calc(var(--rd-safe-b, 0px) + 10px); font: 500 12px/16px var(--rd-font-ui, system-ui, sans-serif); color: var(--rd-text); -webkit-user-select: none; user-select: none; }
+.lab-btn { appearance: none; margin: 0; padding: 5px 10px; border: 1px solid var(--rd-hairline); border-radius: 999px; background: var(--rd-float-solid, var(--rd-bg)); color: var(--rd-muted); font: inherit; cursor: pointer; opacity: 0.7; }
+.lab.is-open .lab-btn, .lab-btn:hover { opacity: 1; color: var(--rd-text); }
+.rd-root:not([data-mode="idle"]) > .lab, .rd-root:has(.rd-root:not([data-mode="idle"])) > .lab { opacity: 0; pointer-events: none; }
+.lab-panel { position: absolute; left: 0; bottom: calc(100% + 8px); width: min(340px, calc(100vw - 20px)); max-height: min(72vh, 620px); overflow-y: auto; overscroll-behavior: contain; box-sizing: border-box; padding: 6px 14px 12px; border: 1px solid var(--rd-hairline); border-radius: 14px; background: var(--rd-float-solid, var(--rd-bg)); box-shadow: 0 10px 30px -8px rgba(0, 0, 0, 0.25); }
+.lab-panel[hidden] { display: none; }
+.lab-panel h3 { margin: 12px 0 2px; font: 600 11px/16px var(--rd-font-ui, system-ui, sans-serif); letter-spacing: 0.04em; text-transform: uppercase; color: var(--rd-muted); }
+.lab-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px solid var(--rd-hairline); cursor: pointer; }
+.lab-panel h3 + .lab-row { border-top: 0; }
+.lab-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.lab-text b { font-weight: 500; }
+.lab-text small { font-size: 11px; line-height: 14px; color: var(--rd-muted); font-weight: 400; }
+.lab-text output { color: var(--rd-muted); font-variant-numeric: tabular-nums; }
+.lab-row input[type="checkbox"] { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--rd-text); }
+.lab-range, .lab-choice { flex-direction: column; align-items: stretch; gap: 5px; }
+.lab-row input[type="range"] { width: 100%; margin: 0; accent-color: var(--rd-text); }
+.lab-seg { display: flex; padding: 2px; border-radius: 9px; background: color-mix(in srgb, var(--rd-text) 8%, transparent); }
+.lab-seg button { appearance: none; flex: 1; margin: 0; padding: 5px 6px; border: 0; border-radius: 7px; background: none; color: var(--rd-muted); font: inherit; cursor: pointer; }
+.lab-seg button[aria-pressed="true"] { background: var(--rd-bg); color: var(--rd-text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12); }
+.lab-reset { appearance: none; margin: 10px 0 0; padding: 0; border: 0; background: none; color: var(--rd-muted); font: inherit; text-decoration: underline; cursor: pointer; }
+
+/* Selecting text, when the Lab allows it. */
+.lab-select-all .rd-article, .lab-select-all [data-rg-article] { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+@media (hover: hover) and (pointer: fine) {
+  .lab-select-mouse .rd-article, .lab-select-mouse [data-rg-article] { -webkit-user-select: text; user-select: text; cursor: text; }
+}
+
+/* "Look freely": the page has gone somewhere the voice is not. */
+.lab-here { position: absolute; z-index: 7; left: 50%; bottom: calc(var(--rd-safe-b, 0px) + 72px); transform: translateX(-50%) translateY(8px); display: flex; border: 1px solid var(--rd-hairline); border-radius: 999px; overflow: hidden; background: var(--rd-float-solid, var(--rd-bg)); box-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.2); font: 500 0.78rem/1 var(--rd-font-ui, system-ui, sans-serif); opacity: 0; pointer-events: none; transition: opacity 0.2s ease, transform 0.2s ease; white-space: nowrap; }
+.lab-here.is-on { opacity: 1; pointer-events: auto; transform: translateX(-50%); }
+.lab-here button { appearance: none; margin: 0; height: 34px; padding: 0 14px; border: 0; background: none; color: var(--rd-text); font: inherit; cursor: pointer; }
+.lab-here button + button { border-left: 1px solid var(--rd-hairline); color: var(--rd-muted); }
+.lab-look .rd-return { display: none; }
+.rd-root:not([data-mode="idle"]) > .lab-here, .rd-root:has(.rd-root:not([data-mode="idle"])) > .lab-here { opacity: 0; pointer-events: none; }

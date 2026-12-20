@@ -137,10 +137,12 @@ export const renderReader: RenderReader = (doc, words, mount) => {
   let interval = 300; // smoothed ms between word advances
   let scrollerTop = 0;
 
+  /** The reader left the page somewhere on purpose (stay()): it does not go back to the voice by itself, even if the voice is in sight. */
+  let parked = false;
   const follower = new Follower({
     scroller,
     reducedMotion,
-    onDetachChange: (detached) => { if (!detached) root.classList.remove('is-away'); else scheduleAwayCheck(); },
+    onDetachChange: (detached) => { if (!detached) { parked = false; root.classList.remove('is-away'); } else scheduleAwayCheck(); },
   });
 
   /* ───────── Read-so-far tint inside the current block (CSS Custom Highlight API) ───────── */
@@ -217,6 +219,57 @@ export const renderReader: RenderReader = (doc, words, mount) => {
     if (mode === 'scrubbing') { buildRail(); updateScrub(); }
   }
 
+  /* ───────── The word being dragged to ───────── */
+
+  let held: HTMLElement | null = null;
+  let heldChip: HTMLElement | null = null;
+  let heldAt: number | null = null;
+  function holdWord(index: number | null, x?: number, y?: number): void {
+    if (destroyed) return;
+    if (index == null) {
+      heldAt = null;
+      held?.remove(); heldChip?.remove();
+      held = heldChip = null;
+      root.classList.remove('is-holding');
+      return;
+    }
+    if (!held) {
+      held = document.createElement('div');
+      held.className = 'rd-marker rd-held is-on';
+      article.appendChild(held);
+      heldChip = document.createElement('div');
+      heldChip.className = 'rd-held-chip';
+      heldChip.setAttribute('aria-hidden', 'true');
+      root.appendChild(heldChip);
+      root.classList.add('is-holding');
+    }
+    const box = wordBox(index);
+    if (box) {
+      const a = article.getBoundingClientRect();
+      const fs = parseFloat(markerFontSize) || 19;
+      const padX = Math.max(3, fs * 0.2), padY = Math.max(1, fs * 0.04);
+      held.style.transform = `translate3d(${(box.left - a.left - padX).toFixed(1)}px, ${(box.top - a.top - padY).toFixed(1)}px, 0)`;
+      held.style.width = `${(box.right - box.left + padX * 2).toFixed(1)}px`;
+      held.style.height = `${(box.bottom - box.top + padY * 2).toFixed(1)}px`;
+    }
+    if (index !== heldAt && heldChip) {
+      heldAt = index;
+      const b = words[index].blockId;
+      const near = (from: number, to: number) => words.slice(Math.max(0, from), to).filter((w) => w.blockId === b).map((w) => w.text).join(' ');
+      heldChip.replaceChildren(
+        Object.assign(document.createElement('span'), { textContent: near(index - 2, index) }),
+        Object.assign(document.createElement('b'), { textContent: words[index].text }),
+        Object.assign(document.createElement('span'), { textContent: near(index + 1, index + 4) }),
+      );
+    }
+    if (heldChip && x != null && y != null) {
+      const r = root.getBoundingClientRect();
+      const half = heldChip.offsetWidth / 2 + 8;
+      heldChip.style.left = `${Math.min(r.width - half, Math.max(half, x - r.left))}px`;
+      heldChip.style.top = `${Math.max(8, y - r.top - 64)}px`;
+    }
+  }
+
   /* ───────── ReaderView: current word ───────── */
 
   function setCurrentWord(index: number | null): void {
@@ -257,7 +310,9 @@ export const renderReader: RenderReader = (doc, words, mount) => {
 
     // 3) keep it on the reading line
     if (mode === 'idle') {
+      if (parked && !sequential) parked = false; // the voice was sent somewhere: follow it again
       if (follower.detached) {
+        if (parked) return;
         const visible = box.bottom > scrollerTop + 8 && box.top < scrollerTop + scroller.clientHeight - 8;
         if (follower.busy || !visible) { updateAway(box); return; }
         follower.attach();
@@ -275,7 +330,7 @@ export const renderReader: RenderReader = (doc, words, mount) => {
     if (!b) return;
     const above = b.bottom < scrollerTop + 8;
     const below = b.top > scrollerTop + scroller.clientHeight - 8;
-    root.classList.toggle('is-away', above || below);
+    root.classList.toggle('is-away', above || below || parked);
     if (above || below) returnBtn.dataset.dir = above ? 'up' : 'down';
   }
   function scheduleAwayCheck(): void {
@@ -478,6 +533,16 @@ export const renderReader: RenderReader = (doc, words, mount) => {
   const onScrollScrub = () => { if (mode === 'scrubbing' && !scrubRaf) scrubRaf = requestAnimationFrame(updateScrub); };
   scroller.addEventListener('scroll', onScrollScrub, { passive: true });
 
+  /** Back to idle, but the page stays where the reader left it (the "back to the voice" chip shows if that is elsewhere). */
+  function stay(): void {
+    if (destroyed) return;
+    scrubbed = false;
+    setInteractionMode('idle');
+    follower.detach();
+    parked = true;
+    root.classList.add('is-away');
+  }
+
   function setInteractionMode(next: InteractionMode): void {
     if (destroyed || next === mode) return;
     const prev = mode;
@@ -526,6 +591,8 @@ export const renderReader: RenderReader = (doc, words, mount) => {
     wordAtPoint,
     wordAtReadingLine,
     setInteractionMode,
+    holdWord,
+    stay,
     setRatePreview,
     setPlayerState,
     destroy() {
