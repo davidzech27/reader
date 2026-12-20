@@ -8,7 +8,7 @@
 import { isTextBlock, type Player, type ReaderDocument, type ReaderView, type Word } from '../../../shared/contracts.ts';
 import './outline.css';
 
-export interface OutlineEntry { blockId: string; level: 1 | 2 | 3; title: string }
+export interface OutlineEntry { blockId: string; level: 1 | 2 | 3; title: string; back?: true }
 export interface OutlineDeps {
   doc: ReaderDocument;
   words: Word[];

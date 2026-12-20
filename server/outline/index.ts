@@ -19,12 +19,13 @@ import { fileURLToPath } from 'node:url';
 
 export interface OutlineItem { id: string; kind: 'heading' | 'paragraph' | 'quote' | 'listItem'; level?: number; text: string }
 export interface OutlineRequest { title: string; lang?: string; items: OutlineItem[] }
-export interface OutlineEntry { blockId: string; level: 1 | 2 | 3; title: string }
+/** back: the article's back matter (notes, acknowledgements) starts here; the shorter levels leave it out. */
+export interface OutlineEntry { blockId: string; level: 1 | 2 | 3; title: string; back?: true }
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CACHE_DIR = path.join(ROOT, '.cache/outline');
 const MODEL = 'claude-opus-5-5';
-const VERSION = 1; // bump to invalidate cached outlines when the prompt changes
+const VERSION = 2; // bump to invalidate cached outlines when the prompt changes
 const MAX_CHARS = 1_500_000;
 const MIN_ITEMS = 6; // shorter pages need no outline
 
@@ -36,8 +37,10 @@ Reply with the outline only, one entry per line, in this exact form:
 number|level|title
 
 - number is the block where that section starts. Entries go in ascending order and no number repeats.
-- level is 1, 2 or 3: 1 for the article's main parts, 2 and 3 for points nested inside the part above them.
+- level is 1, 2 or 3: 1 for the article's main parts, 2 and 3 for points nested inside the part above them. Use level 0 for one thing only: the place where the article proper ends and its back matter begins (footnotes, endnotes, acknowledgements, references, an author bio), if it has any. Give that entry a plain title such as "Notes".
 - title is at most seven words, in the article's own language, with no trailing punctuation. Say what the section claims or covers rather than labelling its role: "Why cold emails get ignored" helps a reader, "Introduction" or "Key point" does not.
+
+The outline is also used to shorten the article: each main part, with everything nested in it, is summed up in a sentence or two, so a main part has to be about one thing. A main part is one line of argument, running from its entry to the next level 1 entry, and its title says what that whole stretch establishes, not merely what its opening paragraph says. Never gather unrelated points under a main part to make the outline look tidy: a point that belongs to no larger argument is a main part of its own with nothing nested in it, and an article that makes ten separate points has ten main parts. Start each entry where its substance starts; a sentence or two of transition belongs to the entry it introduces.
 
 Cover the whole article from its opening to its end, at a grain that makes the outline useful for navigation: roughly one entry per minute or two of reading, more where the argument turns quickly, fewer through long stretches on one point. The author's headings are good anchors, and you can keep their wording when it is already clear, but articles are often under-headed or headed with jokes, so add entries where a real shift happens without a heading and rewrite headings that would not make sense out of context.`;
 
@@ -52,12 +55,12 @@ function prompt(req: OutlineRequest): string {
 export function lineParser(items: OutlineItem[], emit: (e: OutlineEntry) => void) {
   let buf = '', last = -1;
   const take = (line: string) => {
-    const m = /^\s*\[?(\d+)\]?\s*\|\s*([123])\s*\|\s*(.+?)\s*$/.exec(line);
+    const m = /^\s*\[?(\d+)\]?\s*\|\s*([0123])\s*\|\s*(.+?)\s*$/.exec(line);
     if (!m) return;
     const n = Number(m[1]);
     if (n <= last || n >= items.length) return;
     last = n;
-    emit({ blockId: items[n].id, level: Number(m[2]) as 1 | 2 | 3, title: m[3].slice(0, 90) });
+    emit(m[2] === '0' ? { blockId: items[n].id, level: 1, title: m[3].slice(0, 90), back: true } : { blockId: items[n].id, level: Number(m[2]) as 1 | 2 | 3, title: m[3].slice(0, 90) });
   };
   return {
     push(text: string) { buf += text; let i: number; while ((i = buf.indexOf('\n')) >= 0) { take(buf.slice(0, i)); buf = buf.slice(i + 1); } },

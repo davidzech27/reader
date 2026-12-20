@@ -19,13 +19,14 @@ import { describeClaudeError, MODEL_KEY, streamClaude, type OutlineItem } from '
 
 export type CondenseLevel = 'condensed' | 'gist';
 /** A section runs from its block to the next section's. */
-export interface CondenseSection { blockId: string; title?: string }
+/** skip: back matter (notes, acknowledgements); it marks where the section before it ends and gets no paragraph. */
+export interface CondenseSection { blockId: string; title?: string; skip?: boolean }
 export interface CondenseRequest { title: string; lang?: string; level: CondenseLevel; items: OutlineItem[]; sections: CondenseSection[] }
 export interface CondenseEntry { blockId: string; text: string }
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CACHE_DIR = path.join(ROOT, '.cache/levels');
-const VERSION = 5; // bump to invalidate cached levels when a prompt changes
+const VERSION = 6; // bump to invalidate cached levels when a prompt changes
 const MAX_CHARS = 1_500_000;
 /** Sections are written in parallel pieces of about this many words of article, so a long one does not take minutes. */
 const CHUNK_WORDS = 2200;
@@ -51,7 +52,9 @@ ${KEEP[level]}
 
 How long each paragraph is depends on what its section carries, not on how long the section is. Text is not equally compressible: a long section that makes one point through stories and restatement comes down to a sentence or two, while a short dense one, where every sentence is a new claim, may keep most of its length. Judge each section on its own. The listener chose this version to save most of their time, so be ruthless about what counts as essential: most sections should shrink to a small fraction of themselves, and only the genuinely dense ones should keep more.
 
-Write in the article's own language and in the author's own voice and person: if the author writes "I", so do you. State the points themselves, with the concrete names, numbers and examples that carry them. Never describe the text from outside ("the author argues", "this section covers") and do not repeat the section's title. The result is read aloud, so write plain sentences: no lists, no markup, no block numbers.
+Write in the article's own language and in the author's own voice and person: if the author writes "I", so do you. State the points themselves, with the concrete names, numbers and examples that carry them. Never describe the text from outside ("the author argues", "this section covers") and do not open by restating the section's title: the listener hears the title as a heading just before your paragraph. The result is read aloud, so write plain sentences: no lists, no markup, no block numbers.
+
+Shortening must not change what is claimed. Keep the author's hedges ("may", "probably", "one reason", "it could be a good idea") when you keep the claim they belong to. When you join two of the author's sentences, do not connect them with "so", "because", "which is why" or the like unless the author makes that connection: two points the author simply sets side by side stay side by side.
 
 Read in order, your paragraphs should flow as a short version of the article.`;
 
@@ -74,18 +77,18 @@ function parser(items: OutlineItem[], starts: Set<number>, emit: (e: CondenseEnt
 
 const line = (it: OutlineItem, i: number) => `[${i}] ${it.kind === 'heading' ? `(h${it.level ?? 2}) ` : ''}${it.text.replace(/\s+/g, ' ').trim()}`;
 
-interface Section { lo: number; hi: number; title: string; words: number }
+interface Section { lo: number; hi: number; title: string; words: number; skip: boolean }
 
 /** The request's sections as block ranges: in order, covering the article from its first block to its last. */
 export function ranges(req: Pick<CondenseRequest, 'items' | 'sections'>): Section[] {
   const index = new Map(req.items.map((it, i) => [it.id, i] as const));
-  const starts = new Map<number, string>();
-  for (const s of req.sections ?? []) { const i = index.get(s.blockId); if (i != null && !starts.has(i)) starts.set(i, (s.title ?? '').replace(/\s+/g, ' ').slice(0, 120)); }
+  const starts = new Map<number, string>(), skip = new Set<number>();
+  for (const s of req.sections ?? []) { const i = index.get(s.blockId); if (i != null && !starts.has(i)) { starts.set(i, (s.title ?? '').replace(/\s+/g, ' ').slice(0, 120)); if (s.skip) skip.add(i); } }
   if (!starts.has(0)) starts.set(0, ''); // whatever comes before the first section is one too
   const at = [...starts.keys()].sort((a, b) => a - b);
   return at.map((lo, k) => {
     const hi = at[k + 1] ?? req.items.length;
-    return { lo, hi, title: starts.get(lo)!, words: req.items.slice(lo, hi).reduce((n, it) => n + it.text.split(/\s+/).length, 0) };
+    return { lo, hi, title: starts.get(lo)!, skip: skip.has(lo), words: req.items.slice(lo, hi).reduce((n, it) => n + it.text.split(/\s+/).length, 0) };
   });
 }
 
@@ -103,7 +106,7 @@ export function chunks(items: OutlineItem[], sections: Section[], size = CHUNK_W
 
 async function generate(req: CondenseRequest, emit: (e: CondenseEntry) => void, signal: AbortSignal): Promise<void> {
   const { items } = req;
-  const parts = chunks(items, ranges(req));
+  const parts = chunks(items, ranges(req).filter((s) => !s.skip));
   let next = 0;
   const worker = async () => {
     while (next < parts.length) {
@@ -127,7 +130,7 @@ levels.post('/api/condense', async (c) => {
   }
   if (req.items.reduce((n, it) => n + it.text.length, 0) > MAX_CHARS) return c.json({ error: { code: 'internal', message: 'Article too long to condense.' } }, 413);
 
-  const hash = createHash('sha256').update(JSON.stringify([VERSION, MODEL_KEY, req.level, req.title, req.items.map((it) => [it.id, it.kind, it.level, it.text]), ranges(req).map((s) => [s.lo, s.title])])).digest('hex');
+  const hash = createHash('sha256').update(JSON.stringify([VERSION, MODEL_KEY, req.level, req.title, req.items.map((it) => [it.id, it.kind, it.level, it.text]), ranges(req).map((s) => [s.lo, s.title, s.skip])])).digest('hex');
   const file = path.join(CACHE_DIR, hash + '.json');
   const signal = c.req.raw.signal;
   const enc = new TextEncoder();

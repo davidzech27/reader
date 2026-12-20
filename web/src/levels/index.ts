@@ -19,7 +19,7 @@ export const LEVELS = [
 
 export interface LevelEntry { blockId: string; text: string }
 /** Where a section starts, its title, and how deep it sits in the outline (1 = a main part). */
-export interface Section { blockId: string; title: string; depth: 1 | 2 | 3 }
+export interface Section { blockId: string; title: string; depth: 1 | 2 | 3; /** back matter: ends the section before it, gets no paragraph */ skip?: true }
 export interface Level {
   doc: ReaderDocument;
   words: Word[];
@@ -35,15 +35,27 @@ export function fullLevel(doc: ReaderDocument, words: Word[]): Level {
   return { doc, words, toFull: (w) => w, fromFull: (w) => w };
 }
 
+/** A stretch this short between an entry and its first sub-point is a lead-in, not a section. */
+const LEAD_IN_WORDS = 60;
+
 /**
  * The sections a level is written from. The condensed level takes every outline entry; the gist only the main
- * parts. Whatever comes before the first of them is a section of its own, and an article without an outline is one section.
+ * parts. Whatever comes before the first of them is a section of its own, and an article without an outline is one
+ * section. A short lead-in between an entry and its first sub-point is written together with that sub-point, under
+ * the entry's title. Back matter (notes, acknowledgements) is marked to be left out.
  */
-export function sectionsFor(doc: ReaderDocument, outline: { blockId: string; level: 1 | 2 | 3; title: string }[], level: ShortLevel): Section[] {
+export function sectionsFor(doc: ReaderDocument, outline: { blockId: string; level: 1 | 2 | 3; title: string; back?: true }[], level: ShortLevel): Section[] {
   const index = new Map(doc.blocks.map((b, i) => [b.id, i] as const));
   let picked = outline.filter((e) => index.has(e.blockId));
   if (level === 'gist' && picked.some((e) => e.level === 1)) picked = picked.filter((e) => e.level === 1);
-  const out: Section[] = picked.map((e) => ({ blockId: e.blockId, title: e.title, depth: e.level }));
+  const count = (lo: number, hi: number) => doc.blocks.slice(lo, hi).reduce((n, b) => n + (isTextBlock(b) ? plain(b).split(/\s+/).filter(Boolean).length : 0), 0);
+  const out: Section[] = [];
+  let parent: (typeof picked)[number] | undefined;
+  for (const e of picked) {
+    if (parent && !e.back && e.level > parent.level && count(index.get(parent.blockId)!, index.get(e.blockId)!) < LEAD_IN_WORDS) { parent = undefined; continue; }
+    out.push(e.back ? { blockId: e.blockId, title: e.title, depth: 1, skip: true } : { blockId: e.blockId, title: e.title, depth: e.level });
+    parent = e.back ? undefined : e;
+  }
   const first = doc.blocks.find((b) => isTextBlock(b) && plain(b));
   if (first && (!out.length || index.get(first.id)! < index.get(out[0].blockId)!)) out.unshift({ blockId: first.id, title: '', depth: 1 });
   return out;
@@ -52,8 +64,8 @@ export function sectionsFor(doc: ReaderDocument, outline: { blockId: string; lev
 /** Ask the server for a shorter level: one paragraph per section. onProgress gets 0..1. */
 export async function fetchLevel(doc: ReaderDocument, level: ShortLevel, sections: Section[], onProgress: (f: number) => void, signal?: AbortSignal): Promise<LevelEntry[]> {
   const items = doc.blocks.filter(isTextBlock).map((b) => ({ id: b.id, kind: b.kind, level: b.level, text: plain(b) })).filter((it) => it.text);
-  const expected = Math.max(1, sections.length);
-  const r = await fetch('/api/condense', { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: doc.title, lang: doc.lang, level, items, sections: sections.map((s) => ({ blockId: s.blockId, title: s.title })) }) });
+  const expected = Math.max(1, sections.filter((s) => !s.skip).length);
+  const r = await fetch('/api/condense', { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: doc.title, lang: doc.lang, level, items, sections: sections.map((s) => ({ blockId: s.blockId, title: s.title, skip: s.skip })) }) });
   if (!r.ok || !r.body) throw new Error((await r.json().catch(() => null))?.error?.message || `Could not shorten this article (${r.status}).`);
   const reader = r.body.getReader(), dec = new TextDecoder();
   const entries: LevelEntry[] = [];

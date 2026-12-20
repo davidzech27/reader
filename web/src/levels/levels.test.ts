@@ -19,11 +19,17 @@ const words = tokenize(full);
 const sec = (blockId: string, title: string, depth: 1 | 2 | 3 = 1) => ({ blockId, title, depth });
 
 test('sections: the condensed level takes every outline entry, the gist only the main parts; a lead-in is its own section', () => {
-  const outline = [{ blockId: 'b1', level: 1 as const, title: 'Second part' }, { blockId: 'b4', level: 2 as const, title: 'A detail' }];
+  const outline = [{ blockId: 'b1', level: 1 as const, title: 'Second part' }, { blockId: 'b4', level: 1 as const, title: 'Another part' }, { blockId: 'b5', level: 3 as const, title: 'A detail' }];
   expect(sectionsFor(full, outline, 'condensed').map((s) => s.blockId)).toEqual(['b0', 'b1', 'b4']);
-  expect(sectionsFor(full, outline, 'gist').map((s) => s.blockId)).toEqual(['b0', 'b1']);
+  expect(sectionsFor(full, outline, 'gist').map((s) => s.blockId)).toEqual(['b0', 'b1', 'b4']);
   expect(sectionsFor(full, [], 'gist')).toEqual([{ blockId: 'b0', title: '', depth: 1 }]);
   expect(sectionsFor(full, [{ blockId: 'b0', level: 2, title: 'Only sub-points' }], 'gist').map((s) => s.blockId)).toEqual(['b0']);
+});
+
+test('sections: a short lead-in is written with its first sub-point; back matter is marked to be left out', () => {
+  const outline = [{ blockId: 'b0', level: 1 as const, title: 'Part' }, { blockId: 'b1', level: 2 as const, title: 'First point' }, { blockId: 'b4', level: 2 as const, title: 'Second point' }, { blockId: 'b5', level: 1 as const, title: 'Notes', back: true as const }];
+  expect(sectionsFor(full, outline, 'condensed')).toEqual([sec('b0', 'Part'), sec('b4', 'Second point', 2), { ...sec('b5', 'Notes'), skip: true }]);
+  expect(sectionsFor(full, outline, 'gist')).toEqual([sec('b0', 'Part'), { ...sec('b5', 'Notes'), skip: true }]);
 });
 
 test('one heading and one paragraph per section; the condensed level keeps its pictures, the gist does not', () => {
