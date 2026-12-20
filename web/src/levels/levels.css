@@ -1,4 +1,4 @@
-/* Which level of the article is showing: three dots and a name, top centre. */
+/* Which level of the article is showing: a dot per level and its length, top centre. */
 .lv {
   --lv-faint: color-mix(in srgb, var(--rd-muted) 45%, var(--rd-bg));
   position: absolute; z-index: 6;
@@ -20,6 +20,8 @@
 .lv-dots { flex: none; display: flex; gap: 4px; }
 .lv-dots > i { width: 5px; height: 5px; border-radius: 50%; background: var(--lv-faint); transition: background-color 0.2s ease; }
 .lv-dots > i.is-at { background: var(--rd-text); }
+/* A level that may or may not exist: nobody has gone down that far yet. */
+.lv-dots > i.is-maybe { background: none; box-shadow: inset 0 0 0 1px var(--lv-faint); }
 .lv.is-busy .lv-dots > i.is-at { animation: lv-pulse 0.9s ease-in-out infinite alternate; }
 .lv.is-error { color: var(--rd-danger, #a8321f); white-space: normal; }
 /* Out of the way of the speed readout. */

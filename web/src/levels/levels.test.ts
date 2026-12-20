@@ -18,32 +18,31 @@ const words = tokenize(full);
 
 const sec = (blockId: string, title: string, depth: 1 | 2 | 3 = 1) => ({ blockId, title, depth });
 
-test('sections: the condensed level takes every outline entry, the gist only the main parts; a lead-in is its own section', () => {
+test('sections: every outline entry; a lead-in is its own section', () => {
   const outline = [{ blockId: 'b1', level: 1 as const, title: 'Second part' }, { blockId: 'b4', level: 1 as const, title: 'Another part' }, { blockId: 'b5', level: 3 as const, title: 'A detail' }];
-  expect(sectionsFor(full, outline, 'condensed').map((s) => s.blockId)).toEqual(['b0', 'b1', 'b4']);
-  expect(sectionsFor(full, outline, 'gist').map((s) => s.blockId)).toEqual(['b0', 'b1', 'b4']);
-  expect(sectionsFor(full, [], 'gist')).toEqual([{ blockId: 'b0', title: '', depth: 1 }]);
-  expect(sectionsFor(full, [{ blockId: 'b0', level: 2, title: 'Only sub-points' }], 'gist').map((s) => s.blockId)).toEqual(['b0']);
+  expect(sectionsFor(full, outline).map((s) => s.blockId)).toEqual(['b0', 'b1', 'b4']);
+  expect(sectionsFor(full, [])).toEqual([{ blockId: 'b0', title: '', depth: 1 }]);
+  expect(sectionsFor(full, [{ blockId: 'b0', level: 2, title: 'Only sub-points' }]).map((s) => s.blockId)).toEqual(['b0']);
 });
 
 test('sections: a short lead-in is written with its first sub-point; back matter is marked to be left out', () => {
   const outline = [{ blockId: 'b0', level: 1 as const, title: 'Part' }, { blockId: 'b1', level: 2 as const, title: 'First point' }, { blockId: 'b4', level: 2 as const, title: 'Second point' }, { blockId: 'b5', level: 1 as const, title: 'Notes', back: true as const }];
-  expect(sectionsFor(full, outline, 'condensed')).toEqual([sec('b0', 'Part'), sec('b4', 'Second point', 2), { ...sec('b5', 'Notes'), skip: true }]);
-  expect(sectionsFor(full, outline, 'gist')).toEqual([sec('b0', 'Part'), { ...sec('b5', 'Notes'), skip: true }]);
+  expect(sectionsFor(full, outline)).toEqual([sec('b0', 'Part'), sec('b4', 'Second point', 2), { ...sec('b5', 'Notes'), skip: true }]);
 });
 
-test('one heading and one paragraph per section; the condensed level keeps its pictures, the gist does not', () => {
+test('one heading and one paragraph per section; pictures only when asked; a level carries what the next is made from', () => {
   const sections = [sec('b0', ''), sec('b1', 'Second part'), sec('b4', 'A detail', 2)];
   const entries = [{ blockId: 'b4', text: 'It ends.' }, { blockId: 'b0', text: 'Numbers count up.' }, { blockId: 'b1', text: 'Letters run on.' }];
-  const c = buildLevel(full, words, 'condensed', sections, entries);
+  const c = buildLevel(full, words, 'c', sections, entries, true);
+  expect(c.parts).toEqual([{ blockId: 'b0', title: '', text: 'Numbers count up.' }, { blockId: 'b1', title: 'Second part', text: 'Letters run on.' }, { blockId: 'b4', title: 'A detail', text: 'It ends.' }]);
   expect(c.doc.blocks.map((b) => b.id)).toEqual(['c-b0', 'c-b1-h', 'c-b1', 'b3', 'c-b4-h', 'c-b4']);
   expect(c.words.map((w) => w.text).join(' ')).toBe('Numbers count up. Second part Letters run on. A detail It ends.');
-  const g = buildLevel(full, words, 'gist', sections.slice(0, 2), entries);
+  const g = buildLevel(full, words, 'g', sections.slice(0, 2), entries);
   expect(g.doc.blocks.map((b) => b.id)).toEqual(['g-b0', 'g-b1-h', 'g-b1']);
 });
 
 test('a place carries across levels in both directions', () => {
-  const lv = buildLevel(full, words, 'condensed', [sec('b0', ''), sec('b1', 'Second part'), sec('b5', 'End')], [{ blockId: 'b0', text: 'Numbers count up.' }, { blockId: 'b1', text: 'Letters run on.' }, { blockId: 'b5', text: 'It ends.' }]);
+  const lv = buildLevel(full, words, 'c', [sec('b0', ''), sec('b1', 'Second part'), sec('b5', 'End')], [{ blockId: 'b0', text: 'Numbers count up.' }, { blockId: 'b1', text: 'Letters run on.' }, { blockId: 'b5', text: 'It ends.' }]);
   // level words: 0-2 "Numbers count up." | 3-4 "Second part" | 5-7 "Letters run on." | 8 "End" | 9-10 "It ends."
   expect(lv.fromFull(0)).toBe(0);
   expect(lv.fromFull(10)).toBe(3);   // the start of the section -> its heading
@@ -62,6 +61,6 @@ test('a place carries across levels in both directions', () => {
 });
 
 test('sections nothing was written for are left out', () => {
-  const lv = buildLevel(full, words, 'gist', [sec('b0', ''), sec('b1', 'Second part'), sec('nope', 'Gone')], [{ blockId: 'b0', text: 'Kept.' }]);
+  const lv = buildLevel(full, words, 'g', [sec('b0', ''), sec('b1', 'Second part'), sec('nope', 'Gone')], [{ blockId: 'b0', text: 'Kept.' }]);
   expect(lv.doc.blocks.map((b) => b.id)).toEqual(['g-b0']);
 });

@@ -9,7 +9,7 @@ import { attachGesturesWith } from './gestures/index.ts';
 import { attachOutline, fetchOutline, type OutlineEntry } from './outline/index.ts';
 import { attachAsk } from './ask/index.ts';
 import { trackReading } from './history/index.ts';
-import { buildLevel, createLevelIndicator, fetchLevel, fullLevel, LEVELS, sectionsFor, type Level, type ShortLevel } from './levels/index.ts';
+import { buildLevel, createLevelIndicator, fetchLevel, fetchShorter, fullLevel, sectionsFor, type Level } from './levels/index.ts';
 import { linkFor, readLocation } from './link.ts';
 
 const VOICE: VoiceRef = { provider: 'cartesia', voiceId: '25d7abcb-4d6d-4aca-adce-8a1c85620c8b', model: 'sonic-3' }; // Jessica — the user's pick from the blind ranker
@@ -43,8 +43,10 @@ function open(full: ReaderDocument) {
   const fullWords = tokenize(full);
   document.title = full.title ? `${full.title} · Reader` : 'Reader';
   const audio = new Audio(); // one element for every level: once a tap has let it play, it stays allowed to
-  const levels: (Level | null)[] = [fullLevel(full, fullWords), null, null];
-  const fetching: (Promise<void> | null)[] = [null, null, null];
+  const levels: Level[] = [fullLevel(full, fullWords)]; // grows as shorter ones are written
+  let ended = false;                // Claude said the last one is the shortest worth having
+  let fetching: Promise<void> | null = null; // the next level down, being written
+  const MAX_LEVELS = 6;
   const indicator = createLevelIndicator();
 
   // The outline is fetched once and shared: the panel shows it, and the shorter levels are written from its sections.
@@ -64,16 +66,16 @@ function open(full: ReaderDocument) {
 
   // History sees one continuous player, in full-text positions, whatever level is showing.
   const watchers = new Set<(s: PlayerState) => void>();
-  const inFull = (s: PlayerState): PlayerState => ({ ...s, wordIndex: levels[level]!.toFull(s.wordIndex), wordCount: fullWords.length });
+  const inFull = (s: PlayerState): PlayerState => ({ ...s, wordIndex: levels[level].toFull(s.wordIndex), wordCount: fullWords.length });
   const asFull = {
     getState: () => inFull(cur.player.getState()),
     subscribe(l: (s: PlayerState) => void) { watchers.add(l); return () => watchers.delete(l); },
-    seekToWord(i: number) { cur.player.seekToWord(levels[level]!.fromFull(i)); },
+    seekToWord(i: number) { cur.player.seekToWord(levels[level].fromFull(i)); },
   };
 
   /** Show a level, at the place `at` (a word of the full text), playing or not. */
   function show(lvl: number, at: number | null, play: boolean): void {
-    const { doc, words, fromFull } = levels[lvl]!;
+    const { doc, words, fromFull } = levels[lvl];
     const view = renderReader(doc, words, mount);
     const player = createPlayer(doc, words, { voice: VOICE, initialRate: savedRate(), audio });
     level = lvl;
@@ -103,34 +105,64 @@ function open(full: ReaderDocument) {
 
   function switchTo(lvl: number): void {
     const s = cur.player.getState();
-    const at = levels[level]!.toFull(s.wordIndex);
+    const at = levels[level].toFull(s.wordIndex);
     const playing = s.status === 'playing' || s.status === 'loading';
     for (const d of cur.detach) d();
     cur.player.destroy();
     cur.view.destroy();
     show(lvl, at, playing);
-    indicator.set(lvl);
+    mark();
+    if (lvl > 0) void next().catch(() => {}); // have the next one down ready, and learn whether there is one
+  }
+
+  const share = (lvl: number) => levels[lvl].words.length / Math.max(1, fullWords.length);
+  const more = () => !ended && levels.length < MAX_LEVELS;
+  /** Bring the pill up to date. */
+  function mark(extra: { target?: number; progress?: number | null; error?: string; note?: string } = {}): void {
+    indicator.set(level, { count: levels.length, more: more(), share: share(level), ...extra });
+  }
+
+  /** Write the level below the last one we have (once; later callers share the same attempt). */
+  function next(): Promise<void> {
+    if (!more()) return Promise.resolve();
+    return fetching ??= (async () => {
+      const t = levels.length;
+      let built: Level;
+      if (t === 1) {
+        await outlineDone.catch(() => {});
+        const sections = sectionsFor(full, outline);
+        const entries = await fetchLevel(full, sections, (f) => { if (wanted === t) mark({ target: t, progress: f }); });
+        built = buildLevel(full, fullWords, 'c', sections, entries, true);
+      } else {
+        const from = levels[t - 1];
+        const entries = await fetchShorter(full, from);
+        if (!entries) { ended = true; return; }
+        built = buildLevel(full, fullWords, `s${t}`, [...entries.map((e) => ({ blockId: e.blockId, title: e.title ?? '', depth: 1 as const })), ...from.back], entries);
+      }
+      if (!built.words.length) throw new Error('The shorter version came back empty.');
+      if (t > 1 && built.words.length >= levels[t - 1].words.length) { ended = true; return; }
+      levels.push(built);
+    })().finally(() => { fetching = null; if (wanted === level) mark(); });
   }
 
   /** dir 1: one level shorter. dir -1: one level fuller. */
   function go(dir: 1 | -1): void {
-    const t = Math.min(LEVELS.length - 1, Math.max(0, wanted + dir));
-    wanted = t;
-    if (levels[t]) { if (t !== level) switchTo(t); else indicator.set(level); return; }
+    const t = Math.max(0, wanted + dir);
+    if (levels[t]) { wanted = t; if (t !== level) switchTo(t); else mark(); return; }
+    if (t > levels.length && fetching) return; // already on its way to the one being written
+    if (!more() || t > levels.length) { mark({ note: level > 0 ? 'the shortest' : undefined }); return; }
     // Not written yet: keep reading where we are, and switch when it arrives (unless the reader swiped away again).
-    indicator.set(level, { target: t, progress: null });
-    const kind = LEVELS[t].key as ShortLevel;
-    fetching[t] ??= outlineDone.catch(() => {}).then(async () => {
-      const sections = sectionsFor(full, outline, kind);
-      const entries = await fetchLevel(full, kind, sections, (f) => { if (wanted === t) indicator.set(level, { target: t, progress: f }); });
-      const built = buildLevel(full, fullWords, kind, sections, entries);
-      if (!built.words.length) throw new Error('The shorter version came back empty.');
-      levels[t] = built;
-    }).finally(() => { fetching[t] = null; });
-    fetching[t]!.then(() => { if (wanted === t && level !== t) switchTo(t); }, (e) => {
+    wanted = t;
+    mark({ target: t, progress: null });
+    next().then(() => {
+      if (wanted !== t) return;
+      if (levels[t]) { if (level !== t) switchTo(t); return; }
+      wanted = level; // there is no such level
+      mark({ note: 'the shortest' });
+    }, (e) => {
       if (wanted !== t) return;
       wanted = level;
-      indicator.set(level, { error: (e as Error).message });
+      mark({ error: (e as Error).message });
     });
   }
 
