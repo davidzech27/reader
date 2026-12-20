@@ -63,15 +63,22 @@ function open(full: ReaderDocument) {
   let level = 0;   // showing
   let wanted = 0;  // asked for (differs from `level` while a shorter level is being written)
   let cur!: { view: ReaderView; player: Player; detach: (() => void)[] };
+  // Where this level was entered: its own word, and the full-text word that stood for. A short level maps to the
+  // full text only roughly, so the place is carried as "where we came in, plus how far we have got since" —
+  // swiping down the levels and back up lands exactly where it started.
+  let entered = { word: 0, full: 0 };
 
   // History sees one continuous player, in full-text positions, whatever level is showing.
   const watchers = new Set<(s: PlayerState) => void>();
-  const inFull = (s: PlayerState): PlayerState => ({ ...s, wordIndex: levels[level].toFull(s.wordIndex), wordCount: fullWords.length });
+  const inFull = (s: PlayerState): PlayerState => ({ ...s, wordIndex: here(s.wordIndex), wordCount: fullWords.length });
   const asFull = {
     getState: () => inFull(cur.player.getState()),
     subscribe(l: (s: PlayerState) => void) { watchers.add(l); return () => watchers.delete(l); },
     seekToWord(i: number) { cur.player.seekToWord(levels[level].fromFull(i)); },
   };
+
+  /** A word of the level showing, as a word of the full text. */
+  const here = (word: number) => Math.min(fullWords.length - 1, Math.max(0, entered.full + levels[level].toFull(word) - levels[level].toFull(entered.word)));
 
   /** Show a level, at the place `at` (a word of the full text), playing or not. */
   function show(lvl: number, at: number | null, play: boolean): void {
@@ -92,6 +99,7 @@ function open(full: ReaderDocument) {
     if (lvl === 0) detach.push(attachOutline({ doc, words, view, player, source: outlineSource })); // the outline is of the full text
     cur = { view, player, detach };
     view.scroller.parentElement?.appendChild(indicator.el);
+    entered = { word: at != null && at > 0 ? fromFull(at) : 0, full: at ?? 0 };
     if (at != null && at > 0) {
       const w = fromFull(at);
       player.seekToWord(w);
@@ -105,7 +113,7 @@ function open(full: ReaderDocument) {
 
   function switchTo(lvl: number): void {
     const s = cur.player.getState();
-    const at = levels[level].toFull(s.wordIndex);
+    const at = here(s.wordIndex);
     const playing = s.status === 'playing' || s.status === 'loading';
     for (const d of cur.detach) d();
     cur.player.destroy();

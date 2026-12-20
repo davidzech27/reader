@@ -20,7 +20,7 @@ const sec = (blockId: string, title: string, depth: 1 | 2 | 3 = 1) => ({ blockId
 
 test('sections: every outline entry; a lead-in is its own section', () => {
   const outline = [{ blockId: 'b1', level: 1 as const, title: 'Second part' }, { blockId: 'b4', level: 1 as const, title: 'Another part' }, { blockId: 'b5', level: 3 as const, title: 'A detail' }];
-  expect(sectionsFor(full, outline).map((s) => s.blockId)).toEqual(['b0', 'b1', 'b4']);
+  expect(sectionsFor(full, outline).map((s) => s.blockId)).toEqual(['b0', 'b1', 'b5']);
   expect(sectionsFor(full, [])).toEqual([{ blockId: 'b0', title: '', depth: 1 }]);
   expect(sectionsFor(full, [{ blockId: 'b0', level: 2, title: 'Only sub-points' }]).map((s) => s.blockId)).toEqual(['b0']);
 });
@@ -28,6 +28,8 @@ test('sections: every outline entry; a lead-in is its own section', () => {
 test('sections: a short lead-in is written with its first sub-point; back matter is marked to be left out', () => {
   const outline = [{ blockId: 'b0', level: 1 as const, title: 'Part' }, { blockId: 'b1', level: 2 as const, title: 'First point' }, { blockId: 'b4', level: 2 as const, title: 'Second point' }, { blockId: 'b5', level: 1 as const, title: 'Notes', back: true as const }];
   expect(sectionsFor(full, outline)).toEqual([sec('b0', 'Part'), sec('b4', 'Second point', 2), { ...sec('b5', 'Notes'), skip: true }]);
+  // a one-line opening before an entry of the same depth takes that entry's title
+  expect(sectionsFor(full, [{ blockId: 'b0', level: 1, title: 'Opening line' }, { blockId: 'b1', level: 1, title: 'The bulk' }, { blockId: 'b5', level: 1, title: 'End' }])).toEqual([sec('b0', 'The bulk'), sec('b5', 'End')]);
 });
 
 test('one heading and one paragraph per section; pictures only when asked; a level carries what the next is made from', () => {

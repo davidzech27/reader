@@ -31,24 +31,30 @@ export function fullLevel(doc: ReaderDocument, words: Word[]): Level {
   return { doc, words, parts: [], back: [], toFull: (w) => w, fromFull: (w) => w };
 }
 
-/** A stretch this short between an entry and its first sub-point is a lead-in, not a section. */
+/** A stretch this short between one entry and the next is a lead-in, not a section. */
 const LEAD_IN_WORDS = 60;
 
 /**
  * The sections the first shorter level is written from: every outline entry. Whatever comes before the first of
- * them is a section of its own, and an article without an outline is one section. A short lead-in between an entry and its first sub-point is written together with that sub-point, under
- * the entry's title. Back matter (notes, acknowledgements) is marked to be left out.
+ * them is a section of its own, and an article without an outline is one section. An entry with only a
+ * sentence or two before the next one is written together with it. Back matter (notes, acknowledgements) is marked to be left out.
  */
 export function sectionsFor(doc: ReaderDocument, outline: { blockId: string; level: 1 | 2 | 3; title: string; back?: true }[]): Section[] {
   const index = new Map(doc.blocks.map((b, i) => [b.id, i] as const));
   const picked = outline.filter((e) => index.has(e.blockId));
   const count = (lo: number, hi: number) => doc.blocks.slice(lo, hi).reduce((n, b) => n + (isTextBlock(b) ? plain(b).split(/\s+/).filter(Boolean).length : 0), 0);
   const out: Section[] = [];
-  let parent: (typeof picked)[number] | undefined;
+  let prev: (typeof picked)[number] | undefined; // the entry before, if it may still turn out to be a lead-in
   for (const e of picked) {
-    if (parent && !e.back && e.level > parent.level && count(index.get(parent.blockId)!, index.get(e.blockId)!) < LEAD_IN_WORDS) { parent = undefined; continue; }
+    if (prev && !e.back && count(index.get(prev.blockId)!, index.get(e.blockId)!) < LEAD_IN_WORDS) {
+      // The stretch before this entry is only a sentence or two: write the two together. Under a main part's title
+      // when this is its first sub-point, otherwise under this entry's, which names the bulk of it.
+      if (e.level <= prev.level) out[out.length - 1] = { blockId: prev.blockId, title: e.title, depth: e.level };
+      prev = undefined;
+      continue;
+    }
     out.push(e.back ? { blockId: e.blockId, title: e.title, depth: 1, skip: true } : { blockId: e.blockId, title: e.title, depth: e.level });
-    parent = e.back ? undefined : e;
+    prev = e.back ? undefined : e;
   }
   const first = doc.blocks.find((b) => isTextBlock(b) && plain(b));
   if (first && (!out.length || index.get(first.id)! < index.get(out[0].blockId)!)) out.unshift({ blockId: first.id, title: '', depth: 1 });

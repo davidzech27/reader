@@ -31,7 +31,7 @@ export interface CondenseEntry { blockId: string; text: string }
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CACHE_DIR = path.join(ROOT, '.cache/levels');
-const VERSION = 7; // bump to invalidate cached levels when a prompt changes
+const VERSION = 8; // bump to invalidate cached levels when a prompt changes
 const MAX_CHARS = 1_500_000;
 /** Sections are written in parallel pieces of about this many words of article, so a long one does not take minutes. */
 const CHUNK_WORDS = 2200;
@@ -74,7 +74,7 @@ number|title|paragraph
 - title is at most seven words, with no trailing punctuation, and says what the whole merged stretch establishes.
 - paragraph is a single paragraph.
 
-This is a different pass, not the same text with words trimmed. Do not keep every point as a clause. For each section say what it adds up to: the conclusion a listener should leave with, and a reason only where the conclusion would not stand without it. The sub-points, the examples and the steps along the way are what the level above is for. The result should come to well under half the length of what you were given, and usually much less.
+This is a different pass, not the same text with words trimmed. Do not keep every point as a clause. For each section say what it adds up to: the conclusion a listener should leave with, and a reason only where the conclusion would not stand without it. The sub-points, the examples and the steps along the way are what the level above is for. Sections do not get equal shares: give the words to what the article's argument depends on. A section that is an aside, an illustration of a point already made, or supplementary to the argument can lose everything but a clause in its neighbour, or disappear: simply write no section for it, and it is taken to be covered by the one before. The result should come to well under half the length of what you were given, and usually much less.
 
 ${mayEnd ? `You also decide whether this level should exist. If the version you were given is already the shortest worth having — it is only a few sentences, or cutting it again would leave slogans that tell a listener nothing they could use — reply with the single word END and nothing else. A long article usually supports several levels and a short one only one or two.
 
@@ -183,7 +183,10 @@ levels.post('/api/condense', async (c) => {
 
 const count = (t: string) => t.split(/\s+/).filter(Boolean).length;
 
-async function shorten(req: ShortenRequest, signal: AbortSignal): Promise<ShortenEntry[] | null> {
+type Ask = (system: string, user: string, onText: (t: string) => void, signal: AbortSignal, what?: string) => Promise<void>;
+
+/** The next version down, or null when there should be none. `ask` is Claude (replaceable in tests). */
+export async function shorten(req: ShortenRequest, signal: AbortSignal, ask: Ask = streamClaude): Promise<ShortenEntry[] | null> {
   const secs = req.sections;
   const total = secs.reduce((n, s) => n + count(s.text), 0);
   if (total < SHORTEST_WORDS) return null;
@@ -203,7 +206,7 @@ async function shorten(req: ShortenRequest, signal: AbortSignal): Promise<Shorte
       const note = parts.length > 1 ? `This is part ${k + 1} of ${parts.length} of the version; the other parts are being shortened separately.\n` : '';
       for (let attempt = 0; attempt < 2 && !reply.includes('|') && !/^\s*END\b/.test(reply); attempt++) { // an unreadable reply gets one more try
         reply = '';
-        await streamClaude(SHORTEN(mayEnd), `Title: ${req.title}\n${note}\n${body}`, (t) => { reply += t; }, signal, 'condense');
+        await ask(SHORTEN(mayEnd), `Title: ${req.title}\n${note}\n${body}`, (t) => { reply += t; }, signal, 'condense');
       }
       lastReply = reply;
       if (mayEnd && /^\s*END\b/.test(reply) && !reply.includes('|')) { ended = true; return; }

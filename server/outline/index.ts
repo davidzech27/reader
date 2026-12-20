@@ -25,7 +25,7 @@ export interface OutlineEntry { blockId: string; level: 1 | 2 | 3; title: string
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CACHE_DIR = path.join(ROOT, '.cache/outline');
 const MODEL = 'claude-opus-5-5';
-const VERSION = 2; // bump to invalidate cached outlines when the prompt changes
+const VERSION = 3; // bump to invalidate cached outlines when the prompt changes
 const MAX_CHARS = 1_500_000;
 const MIN_ITEMS = 6; // shorter pages need no outline
 
@@ -37,7 +37,7 @@ Reply with the outline only, one entry per line, in this exact form:
 number|level|title
 
 - number is the block where that section starts. Entries go in ascending order and no number repeats.
-- level is 1, 2 or 3: 1 for the article's main parts, 2 and 3 for points nested inside the part above them. Use level 0 for one thing only: the place where the article proper ends and its back matter begins (footnotes, endnotes, acknowledgements, references, an author bio), if it has any. Give that entry a plain title such as "Notes".
+- level is 1, 2 or 3: 1 for the article's main parts, 2 and 3 for points nested inside the part above them. Use level 0 for one thing only: the place where the article proper ends and what follows it begins, if anything does: footnotes, endnotes, appendices, updates and corrections added later, readers' letters, related reading, acknowledgements, references, an author bio. Give that entry a plain title such as "Notes" or "Appendices". Everything from there to the end is left out of the shortened versions, so place it where the argument itself is finished.
 - title is at most seven words, in the article's own language, with no trailing punctuation. Say what the section claims or covers rather than labelling its role: "Why cold emails get ignored" helps a reader, "Introduction" or "Key point" does not.
 
 The outline is also used to shorten the article: each main part, with everything nested in it, is summed up in a sentence or two, so a main part has to be about one thing. A main part is one line of argument, running from its entry to the next level 1 entry, and its title says what that whole stretch establishes, not merely what its opening paragraph says. Never gather unrelated points under a main part to make the outline look tidy: a point that belongs to no larger argument is a main part of its own with nothing nested in it, and an article that makes ten separate points has ten main parts. Start each entry where its substance starts; a sentence or two of transition belongs to the entry it introduces.
