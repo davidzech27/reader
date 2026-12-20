@@ -58,6 +58,8 @@ export type GestureEvent =
       noSwipe?: boolean;
       /** Touch started on (or just beside) the lit word: a hold here picks the word up instead of changing speed. */
       onWord?: boolean;
+      /** A mouse: it has no scrolling to mistake a drag for, so on the lit word a drag picks it up at once, without the hold. */
+      mouse?: boolean;
     })
   | (Base & {
       type: 'move'; id: number; x: number; y: number;
@@ -110,6 +112,7 @@ export class GestureRecognizer {
   private dragged = false;
   private canSwipe = false;
   private onWord = false;
+  private mouse = false;
   private resume = false;
   /** Finger position when the gesture activated. */
   private holdY = 0;
@@ -147,6 +150,7 @@ export class GestureRecognizer {
           this.primary = ev.id;
           this.canSwipe = !ev.noSwipe;
           this.onWord = !!ev.onWord;
+          this.mouse = !!ev.mouse;
           this.x0 = this.lastX = ev.x;
           this.y0 = this.lastY = ev.y;
           this.deadline = ev.t + this.cfg.holdMs;
@@ -170,7 +174,12 @@ export class GestureRecognizer {
         if (this._phase === 'pending') {
           if (!cancelable) this.toNative(out);
           else if (Math.hypot(ev.x - this.x0, ev.y - this.y0) > this.cfg.holdSlop) {
-            if (this.canSwipe && Math.abs(ev.x - this.x0) > this.cfg.swipeRatio * Math.abs(ev.y - this.y0)) {
+            if (this.onWord && this.mouse) {
+              this.clearTimer(out);
+              this.activate(ev.t, ev.playing, out);
+              out.push({ type: 'seekMove', x: ev.x, y: ev.y });
+              pd = true;
+            } else if (this.canSwipe && Math.abs(ev.x - this.x0) > this.cfg.swipeRatio * Math.abs(ev.y - this.y0)) {
               // Sideways: ours from here on, so it cannot turn into a scroll halfway through.
               this.clearTimer(out);
               this._phase = 'swipe';

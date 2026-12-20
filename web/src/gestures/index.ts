@@ -391,7 +391,8 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
   function onPointerDown(e: PointerEvent): void {
     if (e.pointerType !== 'mouse' || e.button !== 0 || mouseDown) return;
     // The mouse selects text (Lab): presses on the article are the browser's, and a plain click still plays / pauses.
-    if (lab.get().select !== 'off' && !onLitWord(e.clientX, e.clientY) && e.target instanceof win.Element && view.article.contains(e.target)) { mouseSelect = !interactive(e.target); return; }
+    const onWord = onLitWord(e.clientX, e.clientY);
+    if (lab.get().select !== 'off' && !onWord && e.target instanceof win.Element && view.article.contains(e.target)) { mouseSelect = !interactive(e.target); return; }
     mouseDown = true;
     win.addEventListener('pointermove', onPointerMove);
     win.addEventListener('pointerup', onPointerUp);
@@ -399,7 +400,7 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
     feed({
       type: 'down', id: MOUSE_ID, x: e.clientX, y: e.clientY, t: ts(e), playing: playing(),
       interactive: interactive(e.target), noSwipe: noSwipe(e.target, e.clientX),
-      onWord: onLitWord(e.clientX, e.clientY),
+      onWord, mouse: true,
     });
   }
 
@@ -458,6 +459,17 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
     }
   }
 
+  /** The mouse selects text (Lab), so its presses never reach the recogniser: a double click is caught here instead. */
+  function onDblClick(e: MouseEvent): void {
+    if (lab.get().select === 'off' || !lab.get().doubleTap || !(e.target instanceof win.Element) || !view.article.contains(e.target) || interactive(e.target)) return;
+    const w = view.wordAtPoint(e.clientX, e.clientY);
+    trace(w == null ? 'double click · no word under it' : `double click · read from word ${w}`);
+    if (w == null) return;
+    win.getSelection()?.removeAllRanges(); // the word the browser has just selected
+    player.seekToWord(w);
+    player.play();
+  }
+
   function abortAll(): void {
     if (machine.phase === 'idle') return;
     if (mouseDown) endMouse();
@@ -475,6 +487,7 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
   el.addEventListener('touchend', onTouchEnd, { passive: false });
   el.addEventListener('touchcancel', onTouchCancel, { passive: true });
   el.addEventListener('pointerdown', onPointerDown);
+  el.addEventListener('dblclick', onDblClick as EventListener);
   el.addEventListener('contextmenu', onContextMenu);
   el.addEventListener('selectstart', onSelectStart);
   el.addEventListener('dragstart', onDragStart);
@@ -493,6 +506,7 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
     el.removeEventListener('touchend', onTouchEnd);
     el.removeEventListener('touchcancel', onTouchCancel);
     el.removeEventListener('pointerdown', onPointerDown);
+    el.removeEventListener('dblclick', onDblClick as EventListener);
     el.removeEventListener('contextmenu', onContextMenu);
     el.removeEventListener('selectstart', onSelectStart);
     el.removeEventListener('dragstart', onDragStart);
