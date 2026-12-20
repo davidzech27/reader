@@ -191,6 +191,10 @@ function isBoldLabel(inlines: Inline[]): boolean {
   return text.length <= 60 && text.split(/\s+/).length <= 8 && !/[.!?,;…]$|\n/.test(text);
 }
 
+function safeDecode(s: string): string {
+  try { return decodeURIComponent(s); } catch { return s; }
+}
+
 function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
@@ -203,6 +207,8 @@ class Converter {
   private textKind: 'paragraph' | 'quote' = 'paragraph';
   private pendingLi: { ordered: boolean; position: number; depth: number } | null = null;
   private listDepth = -1;
+  /** Named places in the page (id / <a name>) and the draft each one falls in. */
+  private anchors = new Map<string, number>();
   private base: string;
   private asset: (abs: string) => string;
   private link: (abs: string) => string;
@@ -212,6 +218,22 @@ class Converter {
     this.asset = opts.asset ?? ((u) => u);
     const link = opts.link;
     this.link = link ? (u) => (/^https?:/i.test(u) ? link(u) : u) : (u) => u;
+  }
+
+  /** Hang each named place on its block; a "#name" link with no such place goes back to the original page. */
+  finish(): void {
+    this.flush();
+    for (const [name, at] of this.anchors) {
+      const d = this.drafts[Math.min(at, this.drafts.length - 1)] as (Draft & { anchors?: string[] }) | undefined;
+      if (d) (d.anchors ??= []).push(name);
+    }
+    const page = this.base.split('#')[0];
+    for (const d of this.drafts) {
+      if (!('inlines' in d)) continue;
+      for (const i of d.inlines) {
+        if (i.href?.startsWith('#') && !this.anchors.has(i.href.slice(1))) i.href = this.link(`${page}#${encodeURIComponent(i.href.slice(1))}`);
+      }
+    }
   }
 
   /** All inline content under `el`, flattened (used for captions). */
@@ -274,6 +296,12 @@ class Converter {
     if (node.nodeType !== 1) return;
     const tag = tagOf(node);
     if (SKIP_TAGS.has(tag) || isHidden(node) || isJunk(node, tag)) return;
+    const name = attr(node, 'id') || (tag === 'a' ? attr(node, 'name') : '');
+    if (name && !this.anchors.has(name)) {
+      // Inline: inside the paragraph being written. Anything else starts the next block.
+      const inline = tag in MARK_TAGS || tag === 'a' || tag === 'span';
+      this.anchors.set(name, this.drafts.length + (!inline && this.cur.some((i) => hasText(i.text)) ? 1 : 0));
+    }
 
     if (/^h[1-6]$/.test(tag)) {
       this.flush();
@@ -329,6 +357,11 @@ class Converter {
         return this.embed(node, tag);
       case 'a': {
         const r = resolveUrl(attr(node, 'href'), this.base, /^(https?|mailto):$/);
+        const hash = r ? r.indexOf('#') : -1;
+        // A link to another place on this page stays in the reader (settled in finish()).
+        if (r && hash >= 0 && hash < r.length - 1 && r.slice(0, hash) === this.base.split('#')[0]) {
+          return this.children(node, marks, `#${safeDecode(r.slice(hash + 1))}`);
+        }
         return this.children(node, marks, r ? this.link(r) : href);
       }
     }
@@ -563,7 +596,7 @@ class Converter {
 export function convertToBlocks(root: El, opts: ConvertOptions): Block[] {
   const conv = new Converter(opts);
   conv.visit(root, [], undefined);
-  conv.flush();
+  conv.finish();
   const out: Draft[] = [];
   for (const d of conv.drafts) {
     const prev = out[out.length - 1];

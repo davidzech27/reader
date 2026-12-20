@@ -291,6 +291,24 @@ export const renderReader: RenderReader = (doc, words, mount) => {
     if (box) follower.follow((box.top + box.bottom) / 2 - scrollerTop + scroller.scrollTop);
   });
 
+  /* A link to another place in the article (a footnote mark) scrolls there; the voice stays where it is. */
+  const onAnchor = (e: MouseEvent) => {
+    const a = (e.target as Element | null)?.closest?.('a[href^="#"]');
+    if (!a) return;
+    const name = a.getAttribute('href')!.slice(1);
+    const i = doc.blocks.findIndex((b) => b.anchors?.includes(name));
+    if (i < 0) return;
+    e.preventDefault();
+    const el = rendered.blockEls[i];
+    follower.detach();
+    const top = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    scroller.scrollTo({ top: Math.max(0, top - scroller.clientHeight * 0.25), behavior: 'smooth' });
+    el.classList.remove('is-target');
+    void el.offsetWidth;
+    el.classList.add('is-target');
+  };
+  rendered.article.addEventListener('click', onAnchor);
+
   /* ───────── Hit testing ───────── */
 
   const spanTop = (i: number) => wordSpans[i][0].getBoundingClientRect();

@@ -18,7 +18,7 @@ export type Mark = 'em' | 'strong' | 'code' | 'sup' | 'sub';
 export interface Inline {
   text: string;
   marks?: Mark[];
-  /** Absolute URL of the original link, if this run is linked. */
+  /** Absolute URL of the original link, if this run is linked. "#name" points at the block of this article whose `anchors` has that name. */
   href?: string;
 }
 
@@ -66,7 +66,10 @@ export interface CodeBlock { id: string; kind: 'code'; text: string; language?: 
 export interface TableBlock { id: string; kind: 'table'; html: string }
 export interface RuleBlock { id: string; kind: 'rule' }
 
-export type Block = TextBlock | ImageBlock | EmbedBlock | CodeBlock | TableBlock | RuleBlock;
+export type Block = (TextBlock | ImageBlock | EmbedBlock | CodeBlock | TableBlock | RuleBlock) & {
+  /** Names the page's own links reach this block by (footnotes: "#f1n"). */
+  anchors?: string[];
+};
 
 export function isTextBlock(b: Block): b is TextBlock {
   return b.kind === 'heading' || b.kind === 'paragraph' || b.kind === 'quote' || b.kind === 'listItem';
@@ -118,6 +121,8 @@ export const DEFAULT_THEME: Theme = {
 };
 
 export interface ReaderDocument {
+  /** Which version of the extraction made this (a saved copy from an older one is made again). */
+  extractor?: number;
   /** Final URL after redirects. */
   url: string;
   title: string;

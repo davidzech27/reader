@@ -377,6 +377,9 @@ async function run(target: URL, prefer: Prefer = 'archive'): Promise<Result> {
  * reads the same as it did (the resume point stays true) and outlives the page. `fresh` loads it again. `archived` skips the live page and loads the best archived copy instead (for pages
  * that still answer but no longer say what they used to).
  */
+/** Raise when the extraction changes what an article's blocks are, so saved copies are made again. */
+const EXTRACTOR = 2;
+
 export async function extract(rawUrl: string, opts: { fresh?: boolean; prefer?: Prefer } = {}): Promise<{ doc: ReaderDocument; meta: ExtractMeta }> {
   const target = parseTarget(rawUrl);
   await assertPublicHost(target);
@@ -389,12 +392,15 @@ export async function extract(rawUrl: string, opts: { fresh?: boolean; prefer?: 
     noArchive.delete(cacheKey(target));
     for (const k of themeCache.keys()) if (k.startsWith(`${target.origin}#`)) themeCache.delete(k);
   }
+  let stale: { doc: ReaderDocument; source: string } | null = null;
   const hit = docCache.get(key);
   if (hit && hit.expires > Date.now()) return { doc: hit.doc, meta: { ...hit.meta, cache: 'hit', timings: {} } };
   if (!opts.fresh) {
     let saved: { doc: ReaderDocument; source: string } | null = null;
     try { saved = loadDocument<ReaderDocument>(key); } catch { /* fall through to loading the page */ }
-    if (saved) return { doc: saved.doc, meta: { cache: 'saved', source: saved.source, theme: 'measured', timings: {} } };
+    // A copy made by an older extraction is made again; if the page can no longer be loaded, the old copy stands.
+    if (saved && saved.doc.extractor !== EXTRACTOR) stale = saved;
+    else if (saved) return { doc: saved.doc, meta: { cache: 'saved', source: saved.source, theme: 'measured', timings: {} } };
   }
 
   let job = inflight.get(key);
@@ -402,7 +408,12 @@ export async function extract(rawUrl: string, opts: { fresh?: boolean; prefer?: 
     job = run(target, prefer).finally(() => inflight.delete(key));
     inflight.set(key, job);
   }
-  const result = await job;
+  let result: Awaited<typeof job>;
+  try { result = await job; } catch (e) {
+    if (stale) return { doc: stale.doc, meta: { cache: 'saved', source: stale.source, theme: 'measured', timings: {} } };
+    throw e;
+  }
+  result.doc.extractor = EXTRACTOR;
 
   const now = Date.now();
   for (const [k, v] of docCache) if (v.expires <= now) docCache.delete(k);

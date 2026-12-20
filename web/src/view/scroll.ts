@@ -149,6 +149,9 @@ export class Follower {
     this.raf = 0;
   }
 
+  /** The reader went somewhere of their own accord: stop following until they come back. */
+  detach(): void { this.userScrolled(); }
+
   private userScrolled(): void {
     if (!this.enabled) return;
     this.stop();

@@ -128,6 +128,7 @@ function unit(): void {
     eq('<br><br> runs split into paragraphs through a layout table', kinds(b), 'paragraph paragraph paragraph paragraph heading paragraph paragraph');
     check('a footnote mark in <font> stays in its paragraph', text(b[1]).endsWith('counted tins. [1]'), text(b[1]));
     eq('a paragraph that is only a bold label is a heading', text(b[4]), 'Notes');
+    check('a footnote mark links to its note inside the reader', (b[1] as any).inlines.some((i: any) => i.href === '#f1n') && (b[5] as any).anchors?.includes('f1n'), b[5]);
     eq('first paragraph', text(b[0]), 'March 2021');
     check('title banner image not repeated', !b.some((x) => x.kind === 'image'));
     eq('single <br> kept as newline inside the block', (b[5] as any).inlines.map((i: any) => i.text), ['[1] The tins were biscuit tins.', '\n', 'They rusted.']);

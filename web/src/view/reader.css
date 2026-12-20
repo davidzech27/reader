@@ -1,3 +1,7 @@
+/* The block a footnote link just brought you to. */
+@keyframes rd-target { from { background: color-mix(in srgb, currentColor 14%, transparent); } to { background: transparent; } }
+.rd-b.is-target { animation: rd-target 1.6s ease-out; border-radius: 4px; }
+
 /* Reader view. Every colour comes from tokens derived in theme.ts and set on .rd-root. */
 
 .rd-root {

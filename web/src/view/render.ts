@@ -62,12 +62,15 @@ function markWrap(marks: Mark[] | undefined, parent: Node): Node {
   return host;
 }
 
+/** Links leave in a new tab; "#name" links stay on the page (the view scrolls to the block). */
+const linkAttrs = (href: string) => (href.startsWith('#') ? { href } : { href, target: '_blank', rel: 'noopener noreferrer' });
+
 /** Inline runs without word spans (captions). */
 function renderPlainInlines(inlines: Inline[], into: HTMLElement): void {
   for (const run of inlines) {
     let parent: Node = into;
     const href = safeHref(run.href);
-    if (href) { const a = h('a', { href, target: '_blank', rel: 'noopener noreferrer' }); into.appendChild(a); parent = a; }
+    if (href) { const a = h('a', linkAttrs(href)); into.appendChild(a); parent = a; }
     markWrap(run.marks, parent).appendChild(document.createTextNode(run.text));
   }
 }
@@ -105,7 +108,7 @@ function renderWordInlines(
     const href = safeHref(run.href);
     if (href !== linkHref) { linkEl = null; linkHref = href; }
     if (href && !linkEl) {
-      linkEl = h('a', { href, target: '_blank', rel: 'noopener noreferrer' });
+      linkEl = h('a', linkAttrs(href));
       into.appendChild(linkEl);
     }
     const host = markWrap(run.marks, linkEl ?? into);
