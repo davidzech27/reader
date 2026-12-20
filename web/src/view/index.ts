@@ -147,10 +147,13 @@ export const renderReader: RenderReader = (doc, words, mount) => {
 
   const highlights: HighlightRegistry | undefined = (globalThis.CSS as { highlights?: HighlightRegistry } | undefined)?.highlights;
   const readRange = highlights && typeof Highlight !== 'undefined' ? document.createRange() : null;
-  if (readRange && highlights) highlights.set('rd-read', new Highlight(readRange));
+  const readHighlight = readRange && highlights ? new Highlight(readRange) : null;
+  if (readHighlight && highlights) highlights.set('rd-read', readHighlight);
 
   function updateReadRange(): void {
     if (!readRange) return;
+    // Another view (a level shown over this one) may have taken the highlight's name: take it back when in use.
+    if (readHighlight && highlights && (highlights as unknown as Map<string, unknown>).get('rd-read') !== readHighlight) highlights.set('rd-read', readHighlight);
     const first = cur != null ? wordSpans[cur][0] : undefined;
     if (!flow || !first || !curBlock) { readRange.collapse(true); return; }
     readRange.setStart(curBlock, 0);
@@ -517,7 +520,7 @@ export const renderReader: RenderReader = (doc, words, mount) => {
       cancelAnimationFrame(resizeRaf);
       cancelAnimationFrame(scrubRaf);
       clearTimeout(awayTimer);
-      highlights?.delete('rd-read');
+      if (highlights && (highlights as unknown as Map<string, unknown>).get('rd-read') === readHighlight) highlights.delete('rd-read');
       if (createdMeta) themeMeta?.remove();
       else if (themeMeta && prevThemeColor !== undefined) themeMeta.content = prevThemeColor;
       root.remove();

@@ -142,12 +142,29 @@
   transition: color 0.2s ease, background-color 0.2s ease;
 }
 .ol-levels > button:hover { color: var(--rd-text); }
+.ol-levels > button { position: relative; }
+/* is-at: the level on the page. is-voice: the level being read (a dot under its name). They part only during a peek. */
 .ol-levels > button.is-at { background: var(--rd-float-solid); color: var(--rd-text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+.ol-levels > button.is-voice::after {
+  content: ""; position: absolute; left: 50%; bottom: 1px; width: 4px; height: 4px; margin-left: -2px;
+  border-radius: 50%; background: var(--rd-accent);
+}
+.ol-levels > button.is-active { color: var(--rd-text); }
 .ol-levels > button.is-busy { animation: ol-pulse 0.8s ease-in-out infinite alternate; color: var(--rd-text); }
 .ol-levels > button:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: -2px; }
 .ol-by { flex: none; padding: 4px 8px 2px; font: 400 11px/16px var(--rd-font-ui); color: var(--ol-faint); text-align: right; }
 .ol-by[hidden] { display: none; }
-.ol-levels + .ol-by + .ol-row, .ol-levels + .ol-by[hidden] + .ol-row { margin-top: 4px; }
+.ol-list { display: flex; flex-direction: column; gap: 2px; }
+.ol-by ~ .ol-list { margin-top: 4px; }
 .ol-levels { position: sticky; top: 0; z-index: 1; } /* stays put while a long list of titles scrolls under it */
 /* The card says which level is showing, so the pill at the top steps aside while it is open. */
 .rd-root:has(.ol.is-open) .lv { opacity: 0; }
+
+/* A shorter level is rendered over the full text's page, inside its root, so the outline never moves. */
+.rd-over { position: absolute; inset: 0; z-index: 5; display: none; }
+.rd-root.has-over > .rd-over { display: block; }
+.rd-root.has-over > .rd-scroller, .rd-root.has-over > .rd-chrome { visibility: hidden; }
+.rd-root:has(.rd-root[data-mode="speed"]) > .ol, .rd-root:has(.rd-root[data-mode="speed"]) > .lv { opacity: 0; pointer-events: none; }
+/* Pressed: the card keeps its top edge where it was (set in px) instead of staying centred on the ticks. */
+.ol .ol-pop.is-pinned { transform: none; transition: opacity 0.15s ease, visibility 0s linear 0.15s; }
+.ol.is-open .ol-pop.is-pinned { transition-delay: 0s; }

@@ -1,37 +1,47 @@
 /**
- * AI outline: a column of ticks on the right edge, one per section, streamed in from /api/outline.
- *   hover (mouse) or touch          -> the list of section titles takes the place of the ticks
- *   press and slide along it        -> scrubs: the article follows the section under the pointer
- *   release                         -> reading jumps to that section (and resumes if it was playing)
- *   quick tap on the ticks (touch)  -> just opens the list; tap a title to go, tap elsewhere to close
- * When the article comes at several lengths, the card also carries the switch between them: a row of buttons, one
- * per level, above the titles. The outline then shows the sections of whichever level is on the page.
+ * AI outline: a column of ticks on the right edge, one per section of whatever is on the page. Pointing at them
+ * swaps them for a card: a row of level buttons (the article at full length and at each shorter one) above the list
+ * of section titles.
+ *   hover (mouse) or tap the ticks   -> the card opens
+ *   press and slide over the card    -> a peek: over a level button the page shows that level, over a title it
+ *                                       shows that section. The voice carries on where it was the whole time.
+ *   release on a title               -> the voice jumps to that section (of the level on the page)
+ *   release on a level button        -> the voice moves to that level, at the place it had reached
+ *   release off the card             -> nothing changes; the page goes back to the voice
+ * The card marks where the voice is: its level in the row of buttons, its section in the list.
+ * The outline is made once and outlives the pages it describes: setPage() hands it the level now showing.
  */
 import { isTextBlock, type Player, type ReaderDocument, type ReaderView, type Word } from '../../../shared/contracts.ts';
 import './outline.css';
 
 export interface OutlineEntry { blockId: string; level: 1 | 2 | 3; title: string; back?: true }
-export interface OutlineDeps {
-  doc: ReaderDocument;
-  words: Word[];
-  view: ReaderView;
-  player: Pick<Player, 'getState' | 'play' | 'pause' | 'seekToWord' | 'subscribe'>;
-  /** Override the source of entries (tests, demos). */
-  source?: (doc: ReaderDocument, onEntry: (e: OutlineEntry) => void, signal: AbortSignal) => Promise<void>;
-  /** The article's levels, to switch between from the card. */
-  levels?: LevelSwitch;
-}
+type Source = (doc: ReaderDocument, onEntry: (e: OutlineEntry) => void, signal: AbortSignal) => Promise<void>;
+/** What is on the page: the outline lists its sections and scrolls its view. */
+export interface OutlinePage { doc: ReaderDocument; words: Word[]; view: ReaderView; source?: Source }
 export interface LevelSwitch {
-  /** labels: one per level that exists. at: the one showing. more: a shorter one may exist. busy: one being written. */
-  get(): { labels: string[]; at: number; more: boolean; busy?: number };
+  /** labels: one per level that exists. at: the one on the page. voice: the one being read. more: a shorter one may exist. busy: one being written. */
+  get(): { labels: string[]; at: number; voice: number; more: boolean; busy?: number };
+  /** Show a level on the page without moving the voice. */
+  peek(level: number): void;
+  /** Move the voice to a level. */
   pick(level: number): void;
+  /** Put the page back where the voice is. */
+  cancel(): void;
   subscribe(onChange: () => void): () => void;
+}
+export interface OutlineDeps {
+  /** The element the outline lives in (the reader's root). */
+  root: HTMLElement;
+  /** Where the voice is, in the words of the page showing; seekToWord moves the voice there. */
+  player: Pick<Player, 'getState' | 'seekToWord' | 'subscribe'>;
+  levels?: LevelSwitch;
 }
 
 const TAP_MS = 260;
 const TAP_SLOP = 6;
 const LEAVE_MS = 180;
 const HEAD_AT = 0.22; // where a section's first line lands, as a fraction of the viewport height
+const OFF_CARD = 28;  // this far left of the card, a release changes nothing
 
 export async function fetchOutline(doc: ReaderDocument, onEntry: (e: OutlineEntry) => void, signal: AbortSignal): Promise<void> {
   const items = doc.blocks.filter(isTextBlock).map((b) => ({ id: b.id, kind: b.kind, level: b.level, text: b.inlines.map((i) => i.text).join('').replace(/\s+/g, ' ').trim() })).filter((it) => it.text);
@@ -55,17 +65,10 @@ export async function fetchOutline(doc: ReaderDocument, onEntry: (e: OutlineEntr
   take(buf);
 }
 
-/** A level button was just used: the card should still be open on the level that replaces this one. */
-let reopen: string | null = null;
+type Target = { kind: 'row' | 'level'; i: number } | null;
+const same = (a: Target, b: Target) => a === b || (!!a && !!b && a.kind === b.kind && a.i === b.i);
 
-/** Returns a detach function. */
-export function attachOutline({ doc, words, view, player, source = fetchOutline, levels }: OutlineDeps): () => void {
-  const root = view.scroller.parentElement ?? document.body;
-  const { scroller, article } = view;
-
-  const firstWord = new Map<string, number>();
-  for (const w of words) if (!firstWord.has(w.blockId)) firstWord.set(w.blockId, w.index);
-
+export function createOutline({ root, player, levels }: OutlineDeps): { setPage(page: OutlinePage): void; destroy(): void } {
   const nav = document.createElement('nav');
   nav.className = 'ol';
   nav.dataset.gesture = 'native';
@@ -76,45 +79,18 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline,
   panel.className = 'ol-panel';
   const label = document.createElement('div');
   label.className = 'ol-label';
-  label.textContent = 'Contents';
   panel.appendChild(label);
-
-  // The level switch: Full, then each shorter version by its length, then "…" while a shorter one may exist.
-  let offLevels = () => {};
-  if (levels) {
-    const bar = document.createElement('div');
-    bar.className = 'ol-levels';
-    bar.setAttribute('role', 'group');
-    bar.setAttribute('aria-label', 'Length');
-    const by = document.createElement('div');
-    by.className = 'ol-by';
-    by.textContent = 'Shortened by Claude';
-    const draw = () => {
-      const s = levels.get();
-      const names = s.more ? [...s.labels, '…'] : s.labels;
-      while (bar.children.length > names.length) bar.lastChild!.remove();
-      names.forEach((name, i) => {
-        const b = (bar.children[i] as HTMLButtonElement | undefined) ?? bar.appendChild(Object.assign(document.createElement('button'), { type: 'button' }));
-        b.textContent = name;
-        b.dataset.level = String(i);
-        b.setAttribute('aria-pressed', String(i === s.at));
-        b.setAttribute('aria-label', i === 0 ? 'Full text' : i < s.labels.length ? `${name} of the full text` : 'Shorter');
-        b.classList.toggle('is-at', i === s.at);
-        b.classList.toggle('is-busy', i === s.busy);
-      });
-      by.hidden = s.at === 0;
-      nav.classList.add('has-items');
-    };
-    bar.addEventListener('click', (e) => {
-      const b = (e.target as Element).closest<HTMLElement>('button[data-level]');
-      if (!b) return;
-      reopen = lastPointer;
-      levels.pick(Number(b.dataset.level));
-    });
-    panel.append(bar, by);
-    draw();
-    offLevels = levels.subscribe(draw);
-  }
+  const bar = document.createElement('div');
+  bar.className = 'ol-levels';
+  bar.setAttribute('role', 'group');
+  bar.setAttribute('aria-label', 'Length');
+  const by = document.createElement('div');
+  by.className = 'ol-by';
+  by.textContent = 'Shortened by Claude';
+  const list = document.createElement('div');
+  list.className = 'ol-list';
+  if (levels) panel.append(bar, by);
+  panel.appendChild(list);
   const pop = document.createElement('div');
   pop.className = 'ol-pop';
   pop.appendChild(panel);
@@ -122,18 +98,93 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline,
   root.appendChild(nav);
 
   interface Item { entry: OutlineEntry; word: number; tick: HTMLElement; row: HTMLButtonElement }
-  const items: Item[] = [];
-  let now = -1;     // section being read
-  let active = -1;  // section under the pointer while scrubbing
+  let page: OutlinePage | null = null;
+  let firstWord = new Map<string, number>();
+  let items: Item[] = [];
+  let ctl: AbortController | null = null;
+  let now = -1;             // section the voice is in
+  let active: Target = null; // what is under the pointer during a press
   let open = false, sticky = false;
-  let lastPointer = 'mouse';
 
   function setOpen(v: boolean): void {
     if (open === v) return;
     open = v;
-    if (!v) reopen = null;
+    if (v) unpin(); // a fresh opening is centred again (not on closing: the card would slide as it fades)
     nav.classList.toggle('is-open', v);
     if (v && now >= 0) items[now].row.scrollIntoView({ block: 'nearest' });
+  }
+
+  // The card is centred on the ticks, so it would shift whenever the list under the buttons changes length — out
+  // from under a finger resting on a level button. Once pressed, its top edge stays where it is until it closes.
+  let pinTop: number | null = null;
+  function repin(): void {
+    if (pinTop == null) return;
+    pop.classList.add('is-pinned');
+    pop.style.top = `${pinTop - nav.getBoundingClientRect().top}px`;
+    panel.style.maxHeight = `${Math.max(120, window.innerHeight - pinTop - 16)}px`;
+  }
+  function pin(): void { if (pinTop == null) pinTop = panel.getBoundingClientRect().top; repin(); }
+  function unpin(): void { pinTop = null; pop.classList.remove('is-pinned'); pop.style.top = ''; panel.style.maxHeight = ''; }
+
+  /* ── the level buttons: Full, then each shorter version by its length, then "…" while a shorter one may exist ── */
+  function drawLevels(): void {
+    if (!levels) return;
+    const s = levels.get();
+    const names = s.more ? [...s.labels, '…'] : s.labels;
+    while (bar.children.length > names.length) bar.lastChild!.remove();
+    names.forEach((name, i) => {
+      const b = (bar.children[i] as HTMLButtonElement | undefined) ?? bar.appendChild(Object.assign(document.createElement('button'), { type: 'button' }));
+      b.textContent = name;
+      b.dataset.level = String(i);
+      b.setAttribute('aria-pressed', String(i === s.voice));
+      b.setAttribute('aria-label', (i === 0 ? 'Full text' : i < s.labels.length ? `${name} of the full text` : 'Shorter') + (i === s.voice ? ', being read' : ''));
+      b.classList.toggle('is-at', i === s.at);
+      b.classList.toggle('is-voice', i === s.voice);
+      b.classList.toggle('is-busy', i === s.busy);
+      b.classList.toggle('is-active', active?.kind === 'level' && active.i === i);
+    });
+    by.hidden = s.at === 0;
+    nav.classList.add('has-items');
+    // A level the finger is waiting on has arrived: show it.
+    if (drag?.live && active?.kind === 'level' && active.i < s.labels.length && s.at !== active.i) { drag.peeked = true; levels.peek(active.i); }
+  }
+  const offLevels = levels?.subscribe(drawLevels) ?? (() => {});
+
+  /* ── the sections of the page showing ── */
+  function setPage(next: OutlinePage): void {
+    ctl?.abort();
+    page = next;
+    firstWord = new Map();
+    for (const w of next.words) if (!firstWord.has(w.blockId)) firstWord.set(w.blockId, w.index);
+    items = []; now = -1;
+    if (active?.kind === 'row') active = null;
+    ticks.replaceChildren(); list.replaceChildren();
+    nav.classList.remove('is-error');
+    label.textContent = '';
+    if (drag?.live) next.view.setInteractionMode('scrubbing'); // a press is under way: this page is a peek too
+    const mine = ctl = new AbortController();
+    nav.classList.add('is-loading');
+    (next.source ?? fetchOutline)(next.doc, (e) => { if (ctl === mine) add(e); }, mine.signal)
+      .catch((e) => {
+        if (mine.signal.aborted) return;
+        console.warn('[outline]', (e as Error).message);
+        if (items.length) return; // keep whatever arrived before the failure
+        // Say why there is no outline instead of showing nothing.
+        label.textContent = 'No outline';
+        const note = document.createElement('div');
+        note.className = 'ol-note';
+        note.textContent = (e as Error).message;
+        list.appendChild(note);
+        nav.classList.add('has-items', 'is-error');
+      })
+      .finally(() => {
+        if (ctl !== mine) return;
+        nav.classList.remove('is-loading');
+        if (!ticks.children.length) ticks.appendChild(document.createElement('i')).className = 'l3'; // something to point at
+        repin();
+      });
+    drawLevels();
+    repin();
   }
 
   function add(entry: OutlineEntry): void {
@@ -149,56 +200,76 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline,
     row.addEventListener('click', (e) => { if (e.detail === 0) go(index); }); // keyboard; pointers are handled below
     items.push({ entry, word, tick, row });
     ticks.appendChild(tick);
-    panel.appendChild(row);
+    list.appendChild(row);
     nav.classList.add('has-items');
     markNow(player.getState().wordIndex);
+    repin();
   }
 
   function markNow(wordIndex: number): void {
     let i = -1;
     while (i + 1 < items.length && items[i + 1].word <= wordIndex) i++;
     if (i === now) return;
-    if (now >= 0) { items[now].tick.classList.remove('is-now'); items[now].row.classList.remove('is-now'); }
+    if (now >= 0 && items[now]) { items[now].tick.classList.remove('is-now'); items[now].row.classList.remove('is-now'); }
     now = i;
     if (i >= 0) { items[i].tick.classList.add('is-now'); items[i].row.classList.add('is-now'); }
   }
 
-  function setActive(i: number): void {
-    if (i === active) return;
-    if (active >= 0) { items[active].tick.classList.remove('is-active'); items[active].row.classList.remove('is-active'); }
-    active = i;
-    if (i < 0) return;
-    items[i].tick.classList.add('is-active');
-    items[i].row.classList.add('is-active');
-    items[i].row.scrollIntoView({ block: 'nearest' });
-    const el = article.querySelector<HTMLElement>(`[data-block="${CSS.escape(items[i].entry.blockId)}"]`);
-    if (el) scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight * HEAD_AT;
+  function setActive(t: Target): void {
+    if (same(t, active)) return;
+    if (active?.kind === 'row' && items[active.i]) { items[active.i].tick.classList.remove('is-active'); items[active.i].row.classList.remove('is-active'); }
+    active = t;
+    if (t?.kind === 'row') {
+      const it = items[t.i];
+      it.tick.classList.add('is-active');
+      it.row.classList.add('is-active');
+      it.row.scrollIntoView({ block: 'nearest' });
+      if (page) {
+        const { scroller, article } = page.view;
+        const el = article.querySelector<HTMLElement>(`[data-block="${CSS.escape(it.entry.blockId)}"]`);
+        if (el) scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight * HEAD_AT;
+      }
+    } else if (t?.kind === 'level' && levels) {
+      if (drag) drag.peeked = true;
+      levels.peek(t.i); // rebuilds the list for that level (or starts writing it)
+    }
+    drawLevels();
   }
 
-  /** Section under a viewport point: a title if the pointer is on one, else the nearest tick by height. */
-  function hit(x: number, y: number): number {
-    if (!items.length) return -1;
-    const row = (document.elementFromPoint(x, y) as Element | null)?.closest?.('.ol-row');
-    if (row) { const i = items.findIndex((it) => it.row === row); if (i >= 0) return i; }
+  /** What a viewport point is on: a level button, a title (or the nearest tick by height), or nothing (off the card). */
+  function hit(x: number, y: number): Target {
+    const el = document.elementFromPoint(x, y) as Element | null;
+    const b = el?.closest?.<HTMLElement>('.ol-levels button[data-level]');
+    if (b) return { kind: 'level', i: Number(b.dataset.level) };
+    const row = el?.closest?.('.ol-row');
+    if (row) { const i = items.findIndex((it) => it.row === row); if (i >= 0) return { kind: 'row', i }; }
+    if (open && x < panel.getBoundingClientRect().left - OFF_CARD) return null;
+    if (levels && open && bar.children.length) {
+      const r = bar.getBoundingClientRect();
+      if (y < r.bottom) { // above the titles: the nearest button sideways
+        let best = 0, bestD = Infinity;
+        [...bar.children].forEach((c, i) => { const cr = c.getBoundingClientRect(); const d = Math.abs((cr.left + cr.right) / 2 - x); if (d < bestD) { bestD = d; best = i; } });
+        return { kind: 'level', i: best };
+      }
+    }
+    if (!items.length) return null;
     let best = 0, bestD = Infinity;
     for (let i = 0; i < items.length; i++) {
-      const r = items[i].tick.getBoundingClientRect();
+      const r = (open ? items[i].row : items[i].tick).getBoundingClientRect();
       const d = Math.abs((r.top + r.bottom) / 2 - y);
       if (d < bestD) { bestD = d; best = i; }
     }
-    return best;
+    return { kind: 'row', i: best };
   }
 
   /* ── press / slide / release ── */
-  let drag: { id: number; x: number; y: number; t: number; touch: boolean; live: boolean; wasPlaying: boolean; startScroll: number; timer: number } | null = null;
+  let drag: { id: number; x: number; y: number; touch: boolean; live: boolean; peeked: boolean; startScroll: number; timer: number } | null = null;
 
   function begin(): void {
     if (!drag || drag.live) return;
     drag.live = true;
-    const st = player.getState().status;
-    drag.wasPlaying = st === 'playing' || st === 'loading';
-    if (drag.wasPlaying) player.pause();
-    view.setInteractionMode('scrubbing');
+    pin();
+    page?.view.setInteractionMode('scrubbing'); // the page stops following the voice while it is being looked around
     nav.classList.add('is-scrubbing');
   }
 
@@ -208,32 +279,36 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline,
     markNow(items[i].word);
   }
 
-  function finish(commit: boolean): void {
+  function finish(commit: boolean): Target {
     const d = drag;
-    if (!d) return;
+    if (!d) return null;
     drag = null;
     clearTimeout(d.timer);
     nav.classList.remove('is-scrubbing');
-    const target = active;
-    setActive(-1);
-    if (!d.live) return;
-    if (commit && target >= 0) go(target); else scroller.scrollTop = d.startScroll;
-    view.setInteractionMode('idle');
-    if (d.wasPlaying) player.play();
+    const target = commit ? active : null;
+    if (active?.kind === 'row' && items[active.i]) { items[active.i].tick.classList.remove('is-active'); items[active.i].row.classList.remove('is-active'); }
+    active = null;
+    if (!d.live) return null;
+    page?.view.setInteractionMode('idle');
+    if (target?.kind === 'row') go(target.i);
+    else if (target?.kind === 'level' && levels) levels.pick(target.i);
+    else if (d.peeked && levels) levels.cancel();
+    else if (page) page.view.scroller.scrollTop = d.startScroll;
+    drawLevels();
+    return target;
   }
 
   function onDown(e: PointerEvent): void {
-    if ((e.target as Element).closest?.('.ol-levels')) { clearTimeout(leaveTimer); lastPointer = e.pointerType; return; } // the level buttons are ordinary buttons
-    if (!items.length && e.pointerType !== 'mouse') { sticky = !sticky; setOpen(sticky); return; } // nothing to scrub: tap to show
-    if (drag || !items.length || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
     const touch = e.pointerType !== 'mouse';
-    const onRow = !!(e.target as Element).closest?.('.ol-row');
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), touch, live: false, wasPlaying: false, startScroll: scroller.scrollTop, timer: 0 };
+    const onCard = !!(e.target as Element).closest?.('.ol-row, .ol-levels');
+    if (!items.length && !onCard) { if (touch) { sticky = !sticky; setOpen(sticky); } return; } // nothing to slide along: a tap shows the card
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, touch, live: false, peeked: false, startScroll: page?.view.scroller.scrollTop ?? 0, timer: 0 };
     try { nav.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
     setOpen(true);
-    // A mouse press, or a touch on a title in the open list, acts at once; a touch on the ticks waits to
-    // see whether it is a tap (open the list) or the start of a scrub.
-    if (!touch || onRow) { begin(); setActive(hit(e.clientX, e.clientY)); }
+    // A mouse press, or a touch on the open card, acts at once; a touch on the ticks waits to see whether it is
+    // a tap (open the card) or the start of a slide.
+    if (!touch || onCard) { begin(); setActive(hit(e.clientX, e.clientY)); }
     else drag.timer = window.setTimeout(() => { if (drag) { begin(); setActive(hit(drag.x, drag.y)); } }, TAP_MS);
     e.preventDefault();
   }
@@ -249,8 +324,10 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline,
   function onUp(e: PointerEvent): void {
     if (!drag || e.pointerId !== drag.id) return;
     const { touch, live } = drag;
-    finish(true);
-    if (touch) { sticky = !live; setOpen(sticky); } // a tap leaves the list open; a scrub closes it
+    const target = finish(true);
+    // A tap on the ticks leaves the card open, and so does choosing a level (its sections are what you want next);
+    // going to a section closes it.
+    if (touch) { sticky = !live || target?.kind === 'level'; setOpen(sticky); }
   }
   function onCancel(e: PointerEvent): void {
     if (!drag || e.pointerId !== drag.id) return;
@@ -266,6 +343,10 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline,
   };
   const onOutside = (e: PointerEvent) => { if (sticky && !nav.contains(e.target as Node)) { sticky = false; setOpen(false); } };
   const noScroll = (e: TouchEvent) => { if (drag?.live && e.cancelable) e.preventDefault(); };
+  const onKeyClick = (e: MouseEvent) => { // keyboard on a level button; pointers are handled above
+    const b = (e.target as Element).closest<HTMLElement>('button[data-level]');
+    if (b && e.detail === 0) levels?.pick(Number(b.dataset.level));
+  };
 
   nav.addEventListener('pointerdown', onDown);
   nav.addEventListener('pointermove', onMove);
@@ -274,39 +355,22 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline,
   nav.addEventListener('pointerenter', onEnter);
   nav.addEventListener('pointerleave', onLeave);
   nav.addEventListener('touchmove', noScroll, { passive: false });
+  bar.addEventListener('click', onKeyClick);
   document.addEventListener('pointerdown', onOutside, true);
 
   const unsubscribe = player.subscribe((s) => markNow(s.wordIndex));
-  if (reopen) { const by = reopen; setOpen(true); sticky = by !== 'mouse'; }
+  drawLevels();
 
-  const ctl = new AbortController();
-  nav.classList.add('is-loading');
-  source(doc, add, ctl.signal)
-    .catch((e) => {
-      if (ctl.signal.aborted) return;
-      console.warn('[outline]', (e as Error).message);
-      if (items.length) return; // keep whatever arrived before the failure
-      // Say why there is no outline instead of showing nothing.
-      label.textContent = 'No outline';
-      const note = document.createElement('div');
-      note.className = 'ol-note';
-      note.textContent = (e as Error).message;
-      panel.appendChild(note);
-      ticks.appendChild(document.createElement('i')).className = 'l3';
-      nav.classList.add('has-items', 'is-error');
-    })
-    .finally(() => {
-      nav.classList.remove('is-loading');
-      if (!ticks.children.length) ticks.appendChild(document.createElement('i')).className = 'l3'; // something to point at
-    });
-
-  return () => {
-    ctl.abort();
-    clearTimeout(leaveTimer);
-    unsubscribe();
-    offLevels();
-    finish(false);
-    document.removeEventListener('pointerdown', onOutside, true);
-    nav.remove();
+  return {
+    setPage,
+    destroy() {
+      ctl?.abort();
+      clearTimeout(leaveTimer);
+      unsubscribe();
+      offLevels();
+      finish(false);
+      document.removeEventListener('pointerdown', onOutside, true);
+      nav.remove();
+    },
   };
 }

@@ -6,7 +6,7 @@ import { tokenize, type ApiError, type Player, type PlayerState, type ReaderDocu
 import { renderEntry, renderReader, TOGGLE_EVENT } from './view/index.ts';
 import { createPlayer } from './player/index.ts';
 import { attachGesturesWith } from './gestures/index.ts';
-import { attachOutline, fetchOutline, type LevelSwitch, type OutlineEntry } from './outline/index.ts';
+import { createOutline, fetchOutline, type OutlineEntry } from './outline/index.ts';
 import { attachAsk } from './ask/index.ts';
 import { trackReading } from './history/index.ts';
 import { buildLevel, createLevelIndicator, fetchLevel, fetchShorter, fullLevel, sectionsFor, type Level } from './levels/index.ts';
@@ -35,9 +35,16 @@ async function extract(url: string): Promise<ReaderDocument> {
 }
 
 /**
- * The reader for one article. A sideways swipe (or the left/right arrow keys) moves between the full text and the
- * shorter levels; each level gets its own view and player, the place in the article carries across, and reading
- * history is always kept in full-text positions.
+ * The reader for one article, at several lengths ("levels": the full text and shorter versions of it).
+ *
+ * Two things are tracked apart: the level the VOICE is reading, and the level on the PAGE. They are the same except
+ * during a peek from the outline card, when the page shows another level or section while the voice carries on;
+ * releasing either moves the voice there or puts the page back. A sideways swipe or the left/right arrow keys move
+ * both at once. The place in the article carries across levels, and reading history is always kept in full-text
+ * positions.
+ *
+ * The full text's view is made once and stays; a shorter level's view is rendered over it, inside its root, so the
+ * outline (which lives in that root) never moves while levels change under it.
  */
 function open(full: ReaderDocument) {
   const fullWords = tokenize(full);
@@ -60,89 +67,142 @@ function open(full: ReaderDocument) {
     signal.addEventListener('abort', () => outlineSubs.delete(onEntry));
     return outlineDone;
   };
-  let level = 0;   // showing
-  let wanted = 0;  // asked for (differs from `level` while a shorter level is being written)
-  let cur!: { view: ReaderView; player: Player; detach: (() => void)[] };
-  // Where this level was entered: its own word, and the full-text word that stood for. A short level maps to the
-  // full text only roughly, so the place is carried as "where we came in, plus how far we have got since" —
-  // swiping down the levels and back up lands exactly where it started.
-  let entered = { word: 0, full: 0 };
-
-  // History sees one continuous player, in full-text positions, whatever level is showing.
-  const watchers = new Set<(s: PlayerState) => void>();
-  const inFull = (s: PlayerState): PlayerState => ({ ...s, wordIndex: here(s.wordIndex), wordCount: fullWords.length });
-  const asFull = {
-    getState: () => inFull(cur.player.getState()),
-    subscribe(l: (s: PlayerState) => void) { watchers.add(l); return () => watchers.delete(l); },
-    seekToWord(i: number) { cur.player.seekToWord(levels[level].fromFull(i)); },
+  /** A shorter level's outline is its own headings. */
+  const headings = (d: ReaderDocument, onEntry: (e: OutlineEntry) => void) => {
+    for (const b of d.blocks) if (b.kind === 'heading' && b.id.endsWith('-h')) onEntry({ blockId: b.id, level: Math.min(3, Math.max(1, (b.level ?? 2) - 1)) as 1 | 2 | 3, title: b.inlines.map((i) => i.text).join('') });
+    return Promise.resolve();
   };
 
-  /** A word of the level showing, as a word of the full text. */
-  const here = (word: number) => Math.min(fullWords.length - 1, Math.max(0, entered.full + levels[level].toFull(word) - levels[level].toFull(entered.word)));
+  const view0 = renderReader(full, fullWords, mount);
+  const root0 = view0.scroller.parentElement!;
+  const over = document.createElement('div'); // where a shorter level's view goes
+  over.className = 'rd-over';
+  root0.append(over, indicator.el);
 
-  /** Show a level, at the place `at` (a word of the full text), playing or not. */
-  function show(lvl: number, at: number | null, play: boolean): void {
-    const { doc, words, fromFull } = levels[lvl];
-    const view = renderReader(doc, words, mount);
-    const player = createPlayer(doc, words, { voice: VOICE, initialRate: savedRate(), audio });
-    level = lvl;
-    let lastRate = player.getState().rate;
-    view.setPlayerState(player.getState());
-    player.subscribe((s) => {
-      view.setPlayerState(s);
-      view.setCurrentWord(s.status === 'idle' ? null : s.wordIndex);
-      if (s.rate !== lastRate) { lastRate = s.rate; try { localStorage.setItem(RATE_KEY, String(s.rate)); } catch { /* optional */ } }
-      const f = inFull(s);
-      for (const l of watchers) l(f);
-    });
-    const detach = [attachGesturesWith({ view, player, onSwipe: go }), attachAsk({ doc, words, view })];
-    // The outline shows this level's sections (the full text's come from Claude's outline; a shorter level's are
-    // its own headings) and carries the switch between levels.
-    detach.push(attachOutline({ doc, words, view, player, levels: levelSwitch, source: lvl === 0 ? outlineSource : (d, onEntry) => {
-      for (const b of d.blocks) if (b.kind === 'heading' && b.id.endsWith('-h')) onEntry({ blockId: b.id, level: Math.min(3, Math.max(1, (b.level ?? 2) - 1)) as 1 | 2 | 3, title: b.inlines.map((i) => i.text).join('') });
-      return Promise.resolve();
-    } }));
-    cur = { view, player, detach };
-    view.scroller.parentElement?.appendChild(indicator.el);
-    entered = { word: at != null && at > 0 ? fromFull(at) : 0, full: at ?? 0 };
-    if (at != null && at > 0) {
-      const w = fromFull(at);
-      player.seekToWord(w);
-      // Nothing is playing yet, so the page does not follow on its own: bring that place into view.
-      const el = view.article.querySelector(`.w[data-w="${w}"]`);
-      if (el) view.scroller.scrollTop += el.getBoundingClientRect().top - view.scroller.getBoundingClientRect().top - view.scroller.clientHeight * 0.3;
-    }
-    if (play) player.play();
-    (window as any).__reader = { doc, words, view, player, level: lvl, go }; // for debugging and automated checks
+  let voiceLvl = 0;   // the level being read
+  let player!: Player; // its player
+  let pageLvl = 0;    // the level on the page
+  let view: ReaderView = view0;
+  let detach: (() => void)[] = [];
+  let wanted = 0;     // the level asked for (differs from voiceLvl while a shorter one is being written)
+  // Where the voice entered its level: that level's word, and the full-text word it stood for. A short level maps
+  // to the full text only roughly, so the place is carried as "where we came in, plus how far we have got since" —
+  // going down the levels and back up lands exactly where it started.
+  let entered = { word: 0, full: 0 };
+
+  /** A word of the voice's level, as a word of the full text. */
+  const hereFull = (word: number) => Math.min(fullWords.length - 1, Math.max(0, entered.full + levels[voiceLvl].toFull(word) - levels[voiceLvl].toFull(entered.word)));
+  /** Where the voice is, as a word of level lvl. */
+  const voiceIn = (lvl: number) => { const w = player.getState().wordIndex; return lvl === voiceLvl ? w : levels[lvl].fromFull(hereFull(w)); };
+  /** The voice's state in the page's words. */
+  const onPage = (s: PlayerState): PlayerState => (pageLvl === voiceLvl ? s : { ...s, wordIndex: voiceIn(pageLvl), wordCount: levels[pageLvl].words.length });
+  const inFull = (s: PlayerState): PlayerState => ({ ...s, wordIndex: hereFull(s.wordIndex), wordCount: fullWords.length });
+
+  // What gestures and the outline talk to: the voice, in the words of whatever page is showing. Seeking on a page
+  // the voice is not reading moves the voice to that page's level.
+  const subs = new Set<(s: PlayerState) => void>();
+  const voice: Player = {
+    getState: () => onPage(player.getState()),
+    play: () => player.play(),
+    pause: () => player.pause(),
+    setRate: (r) => player.setRate(r),
+    seekToWord: (w) => { if (pageLvl === voiceLvl) player.seekToWord(w); else moveVoice(pageLvl, w, levels[pageLvl].toFull(w)); },
+    subscribe(l) { subs.add(l); return () => subs.delete(l); },
+    destroy() { /* owned here */ },
+  };
+  // History sees one continuous player, in full-text positions, whatever level is being read.
+  const watchers = new Set<(s: PlayerState) => void>();
+  const asFull = {
+    getState: () => inFull(player.getState()),
+    subscribe(l: (s: PlayerState) => void) { watchers.add(l); return () => watchers.delete(l); },
+    seekToWord(i: number) { player.seekToWord(levels[voiceLvl].fromFull(i)); },
+  };
+
+  /** Pass the voice's state on to the page, the outline and history. */
+  function relay(s: PlayerState): void {
+    const p = onPage(s);
+    view.setPlayerState(p);
+    view.setCurrentWord(pageLvl === voiceLvl && s.status !== 'idle' ? s.wordIndex : null); // a peeked page has no word being read
+    for (const l of subs) l(p);
+    const f = inFull(s);
+    for (const l of watchers) l(f);
   }
 
-  function switchTo(lvl: number): void {
-    const s = cur.player.getState();
-    const at = here(s.wordIndex);
-    const playing = s.status === 'playing' || s.status === 'loading';
-    for (const d of cur.detach) d();
-    cur.player.destroy();
-    cur.view.destroy();
-    show(lvl, at, playing);
-    mark();
-    if (lvl > 0) void next().catch(() => {}); // have the next one down ready, and learn whether there is one
+  /** Start the voice on a level at a word (which stands for full-text word `at`). */
+  function speak(lvl: number, word: number, at: number, play: boolean): void {
+    player?.destroy();
+    const { doc, words } = levels[lvl];
+    player = createPlayer(doc, words, { voice: VOICE, initialRate: savedRate(), audio });
+    voiceLvl = lvl;
+    entered = { word, full: at };
+    if (word > 0) player.seekToWord(word);
+    let lastRate = player.getState().rate;
+    player.subscribe((s) => {
+      if (s.rate !== lastRate) { lastRate = s.rate; try { localStorage.setItem(RATE_KEY, String(s.rate)); } catch { /* optional */ } }
+      relay(s);
+    });
+    relay(player.getState());
+    if (play) player.play();
   }
 
   const share = (lvl: number) => levels[lvl].words.length / Math.max(1, fullWords.length);
   const more = () => !ended && levels.length < MAX_LEVELS;
-  /** Bring the pill up to date. */
-  function mark(extra: { target?: number; progress?: number | null; error?: string; note?: string } = {}): void {
-    indicator.set(level, { count: levels.length, more: more(), share: share(level), ...extra });
-    for (const l of levelSubs) l();
+  const levelSubs = new Set<() => void>();
+  const outlineUi = createOutline({ root: root0, player: voice, levels: {
+    get: () => ({ labels: levels.map((_, i) => (i === 0 ? 'Full' : `${Math.max(1, Math.round(share(i) * 100))}%`)), at: pageLvl, voice: voiceLvl, more: more(), busy: wanted !== voiceLvl ? wanted : undefined }),
+    peek(t) {
+      if (levels[t]) { showPage(t); bring(voiceIn(t)); mark(); }
+      else if (t === levels.length && more()) void next().catch(() => {}); // start writing it; it shows when it arrives
+    },
+    pick: (t) => to(t),
+    cancel() { showPage(voiceLvl); bring(player.getState().wordIndex); mark(); },
+    subscribe(l) { levelSubs.add(l); return () => levelSubs.delete(l); },
+  } });
+
+  /** Bring a word of the page into view. */
+  function bring(word: number): void {
+    const el = view.article.querySelector(`.w[data-w="${word}"]`);
+    if (el) view.scroller.scrollTop += el.getBoundingClientRect().top - view.scroller.getBoundingClientRect().top - view.scroller.clientHeight * 0.3;
   }
 
-  // The same state, for the switch in the outline card.
-  const levelSubs = new Set<() => void>();
-  const levelSwitch: LevelSwitch = {
-    get: () => ({ labels: levels.map((_, i) => (i === 0 ? 'Full' : `${Math.max(1, Math.round(share(i) * 100))}%`)), at: level, more: more(), busy: wanted !== level ? wanted : undefined }),
-    pick: (t) => to(t),
-    subscribe(l) { levelSubs.add(l); return () => levelSubs.delete(l); },
-  };
+  /** Put a level on the page. The voice is not touched. */
+  function showPage(lvl: number, first = false): void {
+    if (lvl === pageLvl && !first) return;
+    for (const d of detach) d();
+    if (view !== view0) view.destroy(); else view0.setInteractionMode('idle');
+    pageLvl = lvl;
+    const { doc, words } = levels[lvl];
+    view = lvl === 0 ? view0 : renderReader(doc, words, over);
+    root0.classList.toggle('has-over', lvl !== 0);
+    detach = [attachGesturesWith({ view, player: voice, onSwipe: go }), attachAsk({ doc, words, view })];
+    outlineUi.setPage({ doc, words, view, source: lvl === 0 ? outlineSource : headings });
+    relay(player.getState());
+    (window as any).__reader = { doc, words, view, player, level: lvl, voiceLevel: voiceLvl, go }; // for debugging and automated checks
+  }
+
+  /** Move the voice to a level at a word of it, and the page with it. */
+  function moveVoice(lvl: number, word: number, at: number): void {
+    const st = player.getState().status;
+    showPage(lvl);
+    speak(lvl, word, at, st === 'playing' || st === 'loading');
+    bring(word);
+    wanted = lvl;
+    (window as any).__reader.player = player; (window as any).__reader.voiceLevel = lvl;
+    mark();
+    if (lvl > 0) void next().catch(() => {}); // have the next one down ready, and learn whether there is one
+  }
+
+  /** Move the voice to a level, at the place it has reached. */
+  function switchTo(lvl: number): void {
+    const at = hereFull(player.getState().wordIndex);
+    moveVoice(lvl, levels[lvl].fromFull(at), at);
+  }
+
+  /** Bring the pill and the outline card's switch up to date. */
+  function mark(extra: { target?: number; progress?: number | null; error?: string; note?: string } = {}): void {
+    indicator.set(voiceLvl, { count: levels.length, more: more(), share: share(voiceLvl), ...extra });
+    for (const l of levelSubs) l();
+  }
 
   /** Write the level below the last one we have (once; later callers share the same attempt). */
   function next(): Promise<void> {
@@ -164,37 +224,44 @@ function open(full: ReaderDocument) {
       if (!built.words.length) throw new Error('The shorter version came back empty.');
       if (t > 1 && built.words.length >= levels[t - 1].words.length) { ended = true; return; }
       levels.push(built);
-    })().finally(() => { fetching = null; if (wanted === level) mark(); });
+    })().finally(() => { fetching = null; if (wanted === voiceLvl) mark(); else for (const l of levelSubs) l(); });
   }
 
   /** dir 1: one level shorter. dir -1: one level fuller. */
   function go(dir: 1 | -1): void { to(Math.max(0, wanted + dir)); }
 
-  /** Go to level t: at once if it is written, otherwise when it arrives. */
+  /** Move the voice to level t: at once if it is written, otherwise when it arrives. */
   function to(t: number): void {
-    if (levels[t]) { wanted = t; if (t !== level) switchTo(t); else mark(); return; }
+    if (levels[t]) {
+      wanted = t;
+      if (t !== voiceLvl) switchTo(t);
+      else { if (pageLvl !== t) { showPage(t); bring(player.getState().wordIndex); } mark(); }
+      return;
+    }
+    if (pageLvl !== voiceLvl) { showPage(voiceLvl); bring(player.getState().wordIndex); }
     if (t > levels.length && fetching) return; // already on its way to the one being written
-    if (!more() || t > levels.length) { mark({ note: level > 0 ? 'the shortest' : undefined }); return; }
-    // Not written yet: keep reading where we are, and switch when it arrives (unless the reader swiped away again).
+    if (!more() || t > levels.length) { mark({ note: voiceLvl > 0 ? 'the shortest' : undefined }); return; }
+    // Not written yet: keep reading where we are, and switch when it arrives (unless the reader went elsewhere).
     wanted = t;
     mark({ target: t, progress: null });
     next().then(() => {
       if (wanted !== t) return;
-      if (levels[t]) { if (level !== t) switchTo(t); return; }
-      wanted = level; // there is no such level
+      if (levels[t]) { if (voiceLvl !== t) switchTo(t); return; }
+      wanted = voiceLvl; // there is no such level
       mark({ note: 'the shortest' });
     }, (e) => {
       if (wanted !== t) return;
-      wanted = level;
+      wanted = voiceLvl;
       mark({ error: (e as Error).message });
     });
   }
 
-  show(0, null, false);
-  trackReading(full, fullWords, asFull, { get scroller() { return cur.view.scroller; }, get article() { return cur.view.article; } });
+  speak(0, 0, 0, false);
+  showPage(0, true);
+  trackReading(full, fullWords, asFull, { get scroller() { return view.scroller; }, get article() { return view.article; } });
   mount.addEventListener(TOGGLE_EVENT, () => {
-    const st = cur.player.getState().status;
-    if (st === 'playing' || st === 'loading') cur.player.pause(); else cur.player.play();
+    const st = player.getState().status;
+    if (st === 'playing' || st === 'loading') player.pause(); else player.play();
   });
   window.addEventListener('keydown', (e) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || (e.target as Element | null)?.closest?.('input, textarea, [contenteditable]')) return;
