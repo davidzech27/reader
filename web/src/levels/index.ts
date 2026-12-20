@@ -184,8 +184,8 @@ export function createLevelIndicator() {
     /**
      * level: the one showing. count: how many levels are known. more: there may be shorter ones not written yet.
      * share: this level's length as a fraction of the full text. target: a level being written.
-     * The pill stays up while something is being written and while a shorter level is showing (it is not the
-     * author's wording, and the page should say so); on the full text it shows for a moment and goes.
+     * The pill stays up while something is being written; otherwise it shows for a moment and goes (the outline
+     * card says which level is showing, and that the shorter ones are not the author's wording).
      */
     set(level: number, opts: { count: number; more: boolean; share?: number; target?: number; progress?: number | null; error?: string; note?: string }): void {
       clearTimeout(timer);
@@ -203,7 +203,7 @@ export function createLevelIndicator() {
           : level === 0 ? 'Full text'
             : `${pct}${opts.note ? ` · ${opts.note}` : ''} · written by Claude`;
       el.classList.add('is-on');
-      if (opts.error || (!busy && level === 0)) timer = window.setTimeout(() => el.classList.remove('is-on'), opts.error ? 4000 : 1400);
+      if (opts.error || !busy) timer = window.setTimeout(() => el.classList.remove('is-on'), opts.error ? 4000 : level === 0 ? 1400 : 2600);
     },
   };
 }

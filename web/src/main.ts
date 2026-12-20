@@ -6,7 +6,7 @@ import { tokenize, type ApiError, type Player, type PlayerState, type ReaderDocu
 import { renderEntry, renderReader, TOGGLE_EVENT } from './view/index.ts';
 import { createPlayer } from './player/index.ts';
 import { attachGesturesWith } from './gestures/index.ts';
-import { attachOutline, fetchOutline, type OutlineEntry } from './outline/index.ts';
+import { attachOutline, fetchOutline, type LevelSwitch, type OutlineEntry } from './outline/index.ts';
 import { attachAsk } from './ask/index.ts';
 import { trackReading } from './history/index.ts';
 import { buildLevel, createLevelIndicator, fetchLevel, fetchShorter, fullLevel, sectionsFor, type Level } from './levels/index.ts';
@@ -96,7 +96,12 @@ function open(full: ReaderDocument) {
       for (const l of watchers) l(f);
     });
     const detach = [attachGesturesWith({ view, player, onSwipe: go }), attachAsk({ doc, words, view })];
-    if (lvl === 0) detach.push(attachOutline({ doc, words, view, player, source: outlineSource })); // the outline is of the full text
+    // The outline shows this level's sections (the full text's come from Claude's outline; a shorter level's are
+    // its own headings) and carries the switch between levels.
+    detach.push(attachOutline({ doc, words, view, player, levels: levelSwitch, source: lvl === 0 ? outlineSource : (d, onEntry) => {
+      for (const b of d.blocks) if (b.kind === 'heading' && b.id.endsWith('-h')) onEntry({ blockId: b.id, level: Math.min(3, Math.max(1, (b.level ?? 2) - 1)) as 1 | 2 | 3, title: b.inlines.map((i) => i.text).join('') });
+      return Promise.resolve();
+    } }));
     cur = { view, player, detach };
     view.scroller.parentElement?.appendChild(indicator.el);
     entered = { word: at != null && at > 0 ? fromFull(at) : 0, full: at ?? 0 };
@@ -128,7 +133,16 @@ function open(full: ReaderDocument) {
   /** Bring the pill up to date. */
   function mark(extra: { target?: number; progress?: number | null; error?: string; note?: string } = {}): void {
     indicator.set(level, { count: levels.length, more: more(), share: share(level), ...extra });
+    for (const l of levelSubs) l();
   }
+
+  // The same state, for the switch in the outline card.
+  const levelSubs = new Set<() => void>();
+  const levelSwitch: LevelSwitch = {
+    get: () => ({ labels: levels.map((_, i) => (i === 0 ? 'Full' : `${Math.max(1, Math.round(share(i) * 100))}%`)), at: level, more: more(), busy: wanted !== level ? wanted : undefined }),
+    pick: (t) => to(t),
+    subscribe(l) { levelSubs.add(l); return () => levelSubs.delete(l); },
+  };
 
   /** Write the level below the last one we have (once; later callers share the same attempt). */
   function next(): Promise<void> {
@@ -154,8 +168,10 @@ function open(full: ReaderDocument) {
   }
 
   /** dir 1: one level shorter. dir -1: one level fuller. */
-  function go(dir: 1 | -1): void {
-    const t = Math.max(0, wanted + dir);
+  function go(dir: 1 | -1): void { to(Math.max(0, wanted + dir)); }
+
+  /** Go to level t: at once if it is written, otherwise when it arrives. */
+  function to(t: number): void {
     if (levels[t]) { wanted = t; if (t !== level) switchTo(t); else mark(); return; }
     if (t > levels.length && fetching) return; // already on its way to the one being written
     if (!more() || t > levels.length) { mark({ note: level > 0 ? 'the shortest' : undefined }); return; }

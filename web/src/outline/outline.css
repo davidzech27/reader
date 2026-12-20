@@ -125,3 +125,29 @@
 /* No outline: one faint line; the card says why. */
 .ol.is-error .ol-ticks > i::before { background: var(--ol-faint); }
 .ol-note { padding: 0 8px 4px; font: 400 13px/1.4 var(--rd-font-ui); color: var(--rd-muted); white-space: normal; }
+
+/* The level switch at the top of the card: the article at full length and at each shorter one. */
+.ol-levels {
+  flex: none; display: flex; gap: 2px;
+  padding: 2px; border-radius: 8px;
+  background: var(--rd-surface-2);
+  touch-action: manipulation;
+}
+.ol-levels > button {
+  flex: 1 1 0; min-width: 0;
+  margin: 0; padding: 5px 2px; border: 0; border-radius: 6px;
+  background: none; color: var(--rd-muted);
+  font: 500 12px/18px var(--rd-font-ui); font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: color 0.2s ease, background-color 0.2s ease;
+}
+.ol-levels > button:hover { color: var(--rd-text); }
+.ol-levels > button.is-at { background: var(--rd-float-solid); color: var(--rd-text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+.ol-levels > button.is-busy { animation: ol-pulse 0.8s ease-in-out infinite alternate; color: var(--rd-text); }
+.ol-levels > button:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: -2px; }
+.ol-by { flex: none; padding: 4px 8px 2px; font: 400 11px/16px var(--rd-font-ui); color: var(--ol-faint); text-align: right; }
+.ol-by[hidden] { display: none; }
+.ol-levels + .ol-by + .ol-row, .ol-levels + .ol-by[hidden] + .ol-row { margin-top: 4px; }
+.ol-levels { position: sticky; top: 0; z-index: 1; } /* stays put while a long list of titles scrolls under it */
+/* The card says which level is showing, so the pill at the top steps aside while it is open. */
+.rd-root:has(.ol.is-open) .lv { opacity: 0; }

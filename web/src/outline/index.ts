@@ -4,6 +4,8 @@
  *   press and slide along it        -> scrubs: the article follows the section under the pointer
  *   release                         -> reading jumps to that section (and resumes if it was playing)
  *   quick tap on the ticks (touch)  -> just opens the list; tap a title to go, tap elsewhere to close
+ * When the article comes at several lengths, the card also carries the switch between them: a row of buttons, one
+ * per level, above the titles. The outline then shows the sections of whichever level is on the page.
  */
 import { isTextBlock, type Player, type ReaderDocument, type ReaderView, type Word } from '../../../shared/contracts.ts';
 import './outline.css';
@@ -16,6 +18,14 @@ export interface OutlineDeps {
   player: Pick<Player, 'getState' | 'play' | 'pause' | 'seekToWord' | 'subscribe'>;
   /** Override the source of entries (tests, demos). */
   source?: (doc: ReaderDocument, onEntry: (e: OutlineEntry) => void, signal: AbortSignal) => Promise<void>;
+  /** The article's levels, to switch between from the card. */
+  levels?: LevelSwitch;
+}
+export interface LevelSwitch {
+  /** labels: one per level that exists. at: the one showing. more: a shorter one may exist. busy: one being written. */
+  get(): { labels: string[]; at: number; more: boolean; busy?: number };
+  pick(level: number): void;
+  subscribe(onChange: () => void): () => void;
 }
 
 const TAP_MS = 260;
@@ -45,8 +55,11 @@ export async function fetchOutline(doc: ReaderDocument, onEntry: (e: OutlineEntr
   take(buf);
 }
 
+/** A level button was just used: the card should still be open on the level that replaces this one. */
+let reopen: string | null = null;
+
 /** Returns a detach function. */
-export function attachOutline({ doc, words, view, player, source = fetchOutline }: OutlineDeps): () => void {
+export function attachOutline({ doc, words, view, player, source = fetchOutline, levels }: OutlineDeps): () => void {
   const root = view.scroller.parentElement ?? document.body;
   const { scroller, article } = view;
 
@@ -65,6 +78,43 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline 
   label.className = 'ol-label';
   label.textContent = 'Contents';
   panel.appendChild(label);
+
+  // The level switch: Full, then each shorter version by its length, then "…" while a shorter one may exist.
+  let offLevels = () => {};
+  if (levels) {
+    const bar = document.createElement('div');
+    bar.className = 'ol-levels';
+    bar.setAttribute('role', 'group');
+    bar.setAttribute('aria-label', 'Length');
+    const by = document.createElement('div');
+    by.className = 'ol-by';
+    by.textContent = 'Shortened by Claude';
+    const draw = () => {
+      const s = levels.get();
+      const names = s.more ? [...s.labels, '…'] : s.labels;
+      while (bar.children.length > names.length) bar.lastChild!.remove();
+      names.forEach((name, i) => {
+        const b = (bar.children[i] as HTMLButtonElement | undefined) ?? bar.appendChild(Object.assign(document.createElement('button'), { type: 'button' }));
+        b.textContent = name;
+        b.dataset.level = String(i);
+        b.setAttribute('aria-pressed', String(i === s.at));
+        b.setAttribute('aria-label', i === 0 ? 'Full text' : i < s.labels.length ? `${name} of the full text` : 'Shorter');
+        b.classList.toggle('is-at', i === s.at);
+        b.classList.toggle('is-busy', i === s.busy);
+      });
+      by.hidden = s.at === 0;
+      nav.classList.add('has-items');
+    };
+    bar.addEventListener('click', (e) => {
+      const b = (e.target as Element).closest<HTMLElement>('button[data-level]');
+      if (!b) return;
+      reopen = lastPointer;
+      levels.pick(Number(b.dataset.level));
+    });
+    panel.append(bar, by);
+    draw();
+    offLevels = levels.subscribe(draw);
+  }
   const pop = document.createElement('div');
   pop.className = 'ol-pop';
   pop.appendChild(panel);
@@ -76,10 +126,12 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline 
   let now = -1;     // section being read
   let active = -1;  // section under the pointer while scrubbing
   let open = false, sticky = false;
+  let lastPointer = 'mouse';
 
   function setOpen(v: boolean): void {
     if (open === v) return;
     open = v;
+    if (!v) reopen = null;
     nav.classList.toggle('is-open', v);
     if (v && now >= 0) items[now].row.scrollIntoView({ block: 'nearest' });
   }
@@ -171,7 +223,8 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline 
   }
 
   function onDown(e: PointerEvent): void {
-    if (!items.length && e.pointerType !== 'mouse') { sticky = !sticky; setOpen(sticky); return; } // error note: tap to show
+    if ((e.target as Element).closest?.('.ol-levels')) { clearTimeout(leaveTimer); lastPointer = e.pointerType; return; } // the level buttons are ordinary buttons
+    if (!items.length && e.pointerType !== 'mouse') { sticky = !sticky; setOpen(sticky); return; } // nothing to scrub: tap to show
     if (drag || !items.length || (e.pointerType === 'mouse' && e.button !== 0)) return;
     const touch = e.pointerType !== 'mouse';
     const onRow = !!(e.target as Element).closest?.('.ol-row');
@@ -224,6 +277,7 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline 
   document.addEventListener('pointerdown', onOutside, true);
 
   const unsubscribe = player.subscribe((s) => markNow(s.wordIndex));
+  if (reopen) { const by = reopen; setOpen(true); sticky = by !== 'mouse'; }
 
   const ctl = new AbortController();
   nav.classList.add('is-loading');
@@ -241,12 +295,16 @@ export function attachOutline({ doc, words, view, player, source = fetchOutline 
       ticks.appendChild(document.createElement('i')).className = 'l3';
       nav.classList.add('has-items', 'is-error');
     })
-    .finally(() => nav.classList.remove('is-loading'));
+    .finally(() => {
+      nav.classList.remove('is-loading');
+      if (!ticks.children.length) ticks.appendChild(document.createElement('i')).className = 'l3'; // something to point at
+    });
 
   return () => {
     ctl.abort();
     clearTimeout(leaveTimer);
     unsubscribe();
+    offLevels();
     finish(false);
     document.removeEventListener('pointerdown', onOutside, true);
     nav.remove();
