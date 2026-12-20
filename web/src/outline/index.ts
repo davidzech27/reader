@@ -8,7 +8,8 @@
  *   release on a title               -> the voice jumps to that section (of the level on the page)
  *   release on a level button        -> the voice moves to that level, at the place it had reached
  *   release off the card             -> nothing changes; the page goes back to the voice
- * The card marks where the voice is: its level in the row of buttons, its section in the list.
+ * The card marks where the voice is the same way in both places: the title of its section and the name of its
+ * level are dark, each with a dark line.
  * The outline is made once and outlives the pages it describes: setPage() hands it the level now showing.
  */
 import { isTextBlock, type Player, type ReaderDocument, type ReaderView, type Word } from '../../../shared/contracts.ts';
@@ -84,12 +85,9 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   bar.className = 'ol-levels';
   bar.setAttribute('role', 'group');
   bar.setAttribute('aria-label', 'Length');
-  const by = document.createElement('div');
-  by.className = 'ol-by';
-  by.textContent = 'Shortened by Claude';
   const list = document.createElement('div');
   list.className = 'ol-list';
-  if (levels) panel.append(bar, by);
+  if (levels) panel.appendChild(bar);
   panel.appendChild(list);
   const pop = document.createElement('div');
   pop.className = 'ol-pop';
@@ -143,7 +141,6 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       b.classList.toggle('is-busy', i === s.busy);
       b.classList.toggle('is-active', active?.kind === 'level' && active.i === i);
     });
-    by.hidden = s.at === 0;
     nav.classList.add('has-items');
     // A level the finger is waiting on has arrived: show it.
     if (drag?.live && active?.kind === 'level' && active.i < s.labels.length && s.at !== active.i) { drag.peeked = true; levels.peek(active.i); }
