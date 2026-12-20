@@ -184,6 +184,13 @@ function normalizeInlines(input: Inline[]): Inline[] {
   return out.filter((i) => i.text.length > 0);
 }
 
+/** A whole paragraph in bold with no sentence in it ("Notes", "Related:") is a heading the author drew by hand. */
+function isBoldLabel(inlines: Inline[]): boolean {
+  if (!inlines.every((i) => i.marks?.length === 1 && i.marks[0] === 'strong')) return false;
+  const text = inlines.map((i) => i.text).join('').trim();
+  return text.length <= 60 && text.split(/\s+/).length <= 8 && !/[.!?,;…]$|\n/.test(text);
+}
+
 function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
@@ -230,6 +237,8 @@ class Converter {
     } else if (this.pendingLi) {
       this.drafts.push({ kind: 'listItem', ...this.pendingLi, inlines });
       this.pendingLi = null;
+    } else if (this.textKind === 'paragraph' && isBoldLabel(inlines)) {
+      this.drafts.push({ kind: 'heading', level: 3, inlines: inlines.map(({ text, href }) => (href ? { text, href } : { text })) });
     } else {
       this.drafts.push({ kind: this.textKind, inlines });
     }
@@ -623,6 +632,13 @@ export function prepareDocument(document: El): void {
     if (!src || AD_IFRAME.test(src) || /^(about|javascript|data|blob):/i.test(src)) {
       frame.remove();
     } else frame.setAttribute('src', src);
+  }
+  // Old inline markup Readability does not count as running text: it ends a <br><br> paragraph at the
+  // first <font> (or at a link wrapping one), which strands "[1]" footnote marks as paragraphs of their own.
+  for (const old of Array.from(document.querySelectorAll('font, big, nobr, u, s, strike, tt')) as El[]) {
+    const now = document.createElement(tagOf(old) === 'tt' ? 'code' : 'span');
+    while (old.firstChild) now.appendChild(old.firstChild);
+    old.parentNode?.replaceChild(now, old);
   }
   // Wikipedia-style apparatus that reads terribly aloud.
   for (const el of Array.from(
