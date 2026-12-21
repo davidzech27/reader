@@ -2,12 +2,13 @@
  * AI outline: a column of ticks on the right edge, one per section of whatever is on the page. Pointing at them
  * swaps them for a card: a row of level buttons (the article at full length and at each shorter one) above the list
  * of section titles.
- *   hover (mouse) or tap the ticks   -> the card opens
- *   press and slide over the card    -> a peek: over a level button the page shows that level, over a title it
- *                                       shows that section. The voice carries on where it was the whole time.
- *   release on a title               -> the voice jumps to that section (of the level on the page)
- *   release on a level button        -> the voice moves to that level, at the place it had reached
- *   release off the card             -> nothing changes; the page goes back to the voice
+ *   hover (mouse) or tap the ticks   -> the card opens. It is plain buttons: a title takes the voice to that section,
+ *                                       a level button moves the voice to that level; a long list scrolls.
+ *   hold on the ticks and slide      -> a peek, with the card left shut and the ticks where they are: the page shows
+ *                                       the section whose tick is under the finger, and its title appears beside it.
+ *                                       The voice carries on where it was the whole time.
+ *   release                          -> the voice jumps to that section
+ *   release well left of the ticks   -> nothing changes; the page goes back to the voice
  * The card marks where the voice is the same way in both places: the title of its section and the name of its
  * level are dark, each with a dark line.
  * The outline is made once and outlives the pages it describes: setPage() hands it the level now showing.
@@ -45,6 +46,7 @@ const TAP_MS = 260;
 const TAP_SLOP = 6;
 const LEAVE_MS = 180;
 const HEAD_AT = 0.22; // where a section's first line lands, as a fraction of the viewport height
+const OFF_TICKS = 96; // this far left of the ticks, a release changes nothing
 const OFF_CARD = 28;  // this far left of the card, a release changes nothing
 
 export async function fetchOutline(doc: ReaderDocument, onEntry: (e: OutlineEntry) => void, signal: AbortSignal): Promise<void> {
@@ -229,7 +231,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     row.className = `ol-row l${entry.level}`;
     row.appendChild(document.createElement('span')).textContent = entry.title;
     const index = items.length;
-    row.addEventListener('click', (e) => { if (e.detail === 0) go(index); }); // keyboard; pointers are handled below
+    row.addEventListener('click', (e) => choose(index, e.detail !== 0)); // detail 0: the keyboard, which leaves the card open
     items.push({ entry, word, tick, row });
     ticks.appendChild(tick);
     list.appendChild(row);
@@ -260,6 +262,25 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     items.forEach((it, k) => it.tick.classList.toggle('is-done', k <= i));
   }
 
+  /** Bring a section's first line to its place near the top of the page. */
+  function showSection(i: number): void {
+    if (!page || !items[i]) return;
+    const { scroller, article } = page.view;
+    const el = article.querySelector<HTMLElement>(`[data-block="${CSS.escape(items[i].entry.blockId)}"]`);
+    if (el) scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight * HEAD_AT;
+  }
+
+  /** A title in the open card was chosen. Lab "look freely": only the page goes there. */
+  function choose(i: number, close: boolean): void {
+    if (lab.get().peek === 'look' && page) {
+      page.view.setInteractionMode('scrubbing');
+      showSection(i);
+      if (page.view.stay) page.view.stay(); else page.view.setInteractionMode('idle');
+      levels?.stay?.();
+    } else go(i);
+    if (close && sticky) { sticky = false; setOpen(false); }
+  }
+
   function setActive(t: Target): void {
     if (same(t, active)) return;
     if (active?.kind === 'row' && items[active.i]) { items[active.i].tick.classList.remove('is-active'); items[active.i].row.classList.remove('is-active'); }
@@ -270,15 +291,10 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       const it = items[t.i];
       it.tick.classList.add('is-active');
       it.row.classList.add('is-active');
-      it.row.scrollIntoView({ block: 'nearest' });
-      const r = it.row.getBoundingClientRect();
+      const r = it.tick.getBoundingClientRect();
       chip.textContent = it.entry.title;
       chip.style.top = `${r.top + r.height / 2 - nav.getBoundingClientRect().top}px`;
-      if (page && !noPeek()) {
-        const { scroller, article } = page.view;
-        const el = article.querySelector<HTMLElement>(`[data-block="${CSS.escape(it.entry.blockId)}"]`);
-        if (el) scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight * HEAD_AT;
-      }
+      if (!noPeek()) showSection(t.i);
     } else if (t?.kind === 'level' && levels && !noPeek()) {
       if (drag) drag.peeked = true;
       levels.peek(t.i); // rebuilds the list for that level (or starts writing it)
@@ -294,6 +310,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     const row = el?.closest?.('.ol-row');
     if (row) { const i = items.findIndex((it) => it.row === row); if (i >= 0) return { kind: 'row', i }; }
     if (open && x < panel.getBoundingClientRect().left - OFF_CARD) return null;
+    if (!open && x < ticks.getBoundingClientRect().left - OFF_TICKS) return null;
     if (levels && open && bar.children.length) {
       const r = bar.getBoundingClientRect();
       if (y < r.bottom) { // above the titles: the nearest button sideways
@@ -315,18 +332,15 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   /* ── press / slide / release ── */
   let drag: { id: number; x: number; y: number; touch: boolean; live: boolean; peeked: boolean; startScroll: number; timer: number; resume: boolean } | null = null;
 
-  /** Lab: "no look" — a press on the card shows nothing on the page; letting go chooses. */
+  /** Lab: "no look" — holding the ticks shows nothing on the page; letting go chooses. */
   const noPeek = () => lab.get().peek === 'off';
 
   function begin(): void {
     if (!drag || drag.live) return;
     drag.live = true;
-    pin();
-    nav.classList.toggle('no-peek', noPeek());
-    if (noPeek()) return; // the page keeps following the voice and the card looks as it did; the press only chooses
-    nav.classList.add('is-scrubbing');
+    nav.classList.add('is-scrubbing', 'is-held');
+    if (noPeek()) return; // the page keeps following the voice; the hold only chooses
     page?.view.setInteractionMode('scrubbing'); // the page stops following the voice while it is being looked around
-    nav.classList.toggle('is-thin', lab.get().shrink);
     const st = player.getState().status;
     if (lab.get().peekPause && (st === 'playing' || st === 'loading')) { drag.resume = true; player.pause(); }
   }
@@ -342,7 +356,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     if (!d) return null;
     drag = null;
     clearTimeout(d.timer);
-    nav.classList.remove('is-scrubbing');
+    nav.classList.remove('is-scrubbing', 'is-held');
     const target = commit ? active : null;
     if (active?.kind === 'row' && items[active.i]) { items[active.i].tick.classList.remove('is-active'); items[active.i].row.classList.remove('is-active'); }
     active = null;
@@ -354,7 +368,6 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       levels?.stay?.();
     } else {
       if (!noPeek()) page?.view.setInteractionMode('idle');
-      nav.classList.remove('is-thin');
       if (target?.kind === 'row') go(target.i);
       else if (target?.kind === 'level' && levels) levels.pick(target.i);
       else if (d.peeked && levels) levels.cancel();
@@ -368,15 +381,14 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   function onDown(e: PointerEvent): void {
     if (drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
     const touch = e.pointerType !== 'mouse';
-    const onCard = !!(e.target as Element).closest?.('.ol-row, .ol-levels');
-    if (!items.length && !onCard) { if (touch) { sticky = !sticky; setOpen(sticky); } return; } // nothing to slide along: a tap shows the card
+    // The open card is plain buttons (clicks choose, a long list scrolls); a mouse has it open as soon as it is over
+    // the ticks. Only a finger on the bare ticks starts anything here: a tap opens the card, a hold slides along them.
+    if (open || !touch) return;
+    if (!items.length) { sticky = true; setOpen(true); return; } // nothing to slide along: a tap shows the card
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, touch, live: false, peeked: false, startScroll: page?.view.scroller.scrollTop ?? 0, timer: 0, resume: false };
     try { nav.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
-    setOpen(true);
-    // A mouse press, or a touch on the open card, acts at once; a touch on the ticks waits to see whether it is
-    // a tap (open the card) or the start of a slide.
-    if (!touch || onCard) { begin(); setActive(hit(e.clientX, e.clientY)); }
-    else drag.timer = window.setTimeout(() => { if (drag) { begin(); setActive(hit(drag.x, drag.y)); } }, TAP_MS);
+    // Wait to see whether it is a tap (open the card) or the start of a slide.
+    drag.timer = window.setTimeout(() => { if (drag) { begin(); setActive(hit(drag.x, drag.y)); } }, TAP_MS);
     e.preventDefault();
   }
   function onMove(e: PointerEvent): void {
@@ -390,11 +402,9 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   }
   function onUp(e: PointerEvent): void {
     if (!drag || e.pointerId !== drag.id) return;
-    const { touch, live } = drag;
-    const target = finish(true);
-    // A tap on the ticks leaves the card open, and so does choosing a level (its sections are what you want next);
-    // going to a section closes it.
-    if (touch) { sticky = !live || target?.kind === 'level'; setOpen(sticky); }
+    const { live } = drag;
+    finish(true);
+    if (!live) { sticky = true; setOpen(true); } // a tap on the ticks opens the card
   }
   function onCancel(e: PointerEvent): void {
     if (!drag || e.pointerId !== drag.id) return;
@@ -410,9 +420,12 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   };
   const onOutside = (e: PointerEvent) => { if (sticky && !nav.contains(e.target as Node)) { sticky = false; setOpen(false); } };
   const noScroll = (e: TouchEvent) => { if (drag?.live && e.cancelable) e.preventDefault(); };
-  const onKeyClick = (e: MouseEvent) => { // keyboard on a level button; pointers are handled above
+  const onBarClick = (e: MouseEvent) => { // a level button: the voice moves to that level (Lab "look freely": only the page)
     const b = (e.target as Element).closest<HTMLElement>('button[data-level]');
-    if (b && e.detail === 0) levels?.pick(Number(b.dataset.level));
+    if (!b || !levels) return;
+    const i = Number(b.dataset.level);
+    if (lab.get().peek === 'look' && e.detail !== 0 && i < levels.get().labels.length) { levels.peek(i); levels.stay?.(); }
+    else levels.pick(i);
   };
 
   // Keyboard: O opens the card on the section being read; up / down walk the titles; Escape closes it.
@@ -454,7 +467,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   nav.addEventListener('pointerenter', onEnter);
   nav.addEventListener('pointerleave', onLeave);
   nav.addEventListener('touchmove', noScroll, { passive: false });
-  bar.addEventListener('click', onKeyClick);
+  bar.addEventListener('click', onBarClick);
   document.addEventListener('pointerdown', onOutside, true);
 
   const unsubscribe = player.subscribe((s) => markNow(s.wordIndex));

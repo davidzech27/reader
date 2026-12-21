@@ -82,6 +82,7 @@
   max-height: calc(100vh - var(--rd-safe-t) - var(--rd-safe-b) - 40px);
   max-height: calc(100dvh - var(--rd-safe-t) - var(--rd-safe-b) - 40px);
   overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
+  touch-action: pan-y; /* a long list of titles scrolls under the finger */
   padding: 6px;
   border: 1px solid var(--rd-hairline); border-radius: 10px;
   background: var(--rd-float-solid);
@@ -122,8 +123,6 @@
 .ol-row.is-now::before { background: var(--rd-text); }
 .ol-row.is-now, .ol-row.is-active { background: var(--rd-surface-2); }
 .ol.is-scrubbing .ol-row.is-now:not(.is-active) { background: none; }
-/* Lab "no look": nothing in the card moves while it is pressed; the title under the finger gets the hover tint. */
-.ol.no-peek .ol-row.is-active:not(.is-now) { background: color-mix(in srgb, var(--rd-surface-2) 50%, transparent); }
 .ol-row:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: -2px; }
 
 @keyframes ol-in { from { opacity: 0; } }
@@ -133,6 +132,7 @@
 @media (max-width: 720px) {
   .ol { padding-right: calc(var(--rd-safe-r) + 2px); }
   .ol-ticks { width: 17px; padding: 6px 4px; }
+  .ol-chip { right: calc(var(--rd-safe-r) + 28px); }
   .ol-mark { right: 4px; width: 15px; }
   .ol-ticks > i { width: 9px; flex-basis: 11px; }
   .ol-ticks > i.l2::before { width: 7px; }
@@ -193,45 +193,18 @@
 .ol .ol-pop.is-pinned { transform: none; transition: opacity 0.15s ease, visibility 0s linear 0.15s; }
 .ol.is-open .ol-pop.is-pinned { transition-delay: 0s; }
 
-/* Narrow screens, finger down: the card would hide the page being peeked at, so it thins out to what the finger
-   needs. On the titles: a dash per section at the screen edge, where the lines sit when the card is closed, and the
-   title of the section under the finger. On the level buttons: just the buttons. Nothing changes size, so the finger
-   stays on the same targets; the rest only fades (after a beat, so a plain tap does not flicker). */
-@media (max-width: 720px) {
-  .ol-panel { transition: background-color 0.18s ease 0.12s, border-color 0.18s ease 0.12s, box-shadow 0.18s ease 0.12s, padding 0.18s ease 0.12s; }
-  .ol-row > span, .ol-list { transition: opacity 0.18s ease 0.12s; }
-  .ol-levels { transition: opacity 0.18s ease 0.12s, margin 0.18s ease 0.12s; }
-  .ol-row { transition: color 0.25s cubic-bezier(0.19, 1, 0.22, 1), background-color 0.25s cubic-bezier(0.19, 1, 0.22, 1), padding 0.18s ease 0.12s; }
-  .ol .ol-pop.is-pinned { transition: opacity 0.15s ease, visibility 0s linear 0.15s, padding 0.18s ease 0.12s; }
-  .ol.is-scrubbing.is-thin .ol-panel { background-color: transparent; border-color: transparent; box-shadow: none; }
-  /* The dashes move from their place inside the card out to the lines' place at the edge: the space to the card's
-     right is given up (6px beside it, 6px inside it, 3px in each row), and the buttons' margins take up the same 12px
-     so they stay exactly where they were. */
-  .ol.is-scrubbing.is-thin .ol-pop { padding-right: var(--rd-safe-r); }
-  .ol.is-scrubbing.is-thin .ol-panel { padding-right: 0; }
-  .ol.is-scrubbing.is-thin .ol-row { padding-right: 5px; }
-  .ol.is-scrubbing.is-thin .ol-levels { margin-left: -6px; margin-right: 12px; box-shadow: inset 0 0 0 1px var(--rd-hairline); }
-  .ol.is-scrubbing.is-thin[data-on="row"] .ol-levels { opacity: 0; }
-  .ol.is-scrubbing.is-thin[data-on="level"] .ol-list { opacity: 0; }
-  .ol.is-scrubbing.is-thin .ol-row { background: none; }
-  .ol.is-scrubbing.is-thin .ol-row > span { opacity: 0; }
-  .ol.is-scrubbing.is-thin .ol-row::before { background: var(--rd-muted); }
-  .ol.is-scrubbing.is-thin .ol-row.is-now::before { background: var(--rd-text); }
-  .ol.is-scrubbing.is-thin .ol-row.is-active::before { background: var(--rd-text); }
-  /* The title under the finger, beside its dash, as wide as it needs (it sits outside the card, which would clip it). */
-  .ol.is-scrubbing.is-thin[data-on="row"] .ol-chip { opacity: 1; }
-}
+/* A finger held on the ticks: they stay exactly where they are, the one under the finger lights up, and its title
+   shows beside it. The card stays shut. */
+.ol.is-held .ol-ticks { opacity: 1; }
+.ol.is-held .ol-chip { opacity: 1; }
 .ol-chip {
-  position: absolute; right: calc(var(--rd-safe-r) + 30px); top: 0; translate: 0 -50%;
-  width: max-content; max-width: calc(100vw - 56px - var(--rd-safe-l) - var(--rd-safe-r)); box-sizing: border-box;
+  position: absolute; right: calc(var(--rd-safe-r) + 44px); top: 0; translate: 0 -50%;
+  width: max-content; max-width: calc(100vw - 72px - var(--rd-safe-l) - var(--rd-safe-r)); box-sizing: border-box;
   padding: 5px 12px;
   border: 1px solid var(--rd-hairline); border-radius: 8px;
   background: var(--rd-float-solid); color: var(--rd-text);
   font: 400 15px/20px var(--rd-font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   box-shadow: 0 2px 4px -1px rgba(0, 0, 0, 0.08);
   opacity: 0; pointer-events: none;
-}
-@media (max-width: 720px) {
-  .ol.is-scrubbing.is-thin[data-on="row"] .ol-cap { opacity: 0; }
 }
 .ol-cap > span:first-child:not(:last-child) { color: var(--rd-text); }
