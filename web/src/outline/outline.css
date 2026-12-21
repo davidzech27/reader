@@ -85,12 +85,12 @@
   font: 500 11px/20px var(--rd-font-ui); letter-spacing: 0.2px; text-transform: uppercase;
   color: var(--rd-text);
 }
-/* A title, with the line it replaced still on its right: the lines stay where they were and the titles grow out of them. */
+/* A title, with the line it replaced still on its right: the lines stay where they were; the titles line up on the left. */
 .ol-row {
   flex: none; display: flex; flex-direction: row-reverse; align-items: center; gap: 10px; width: 100%;
   margin: 0; padding: 6px 8px; border: 0; border-radius: 6px;
   background: none; color: var(--rd-muted);
-  font: 400 15px/20px var(--rd-font-ui); text-align: right;
+  font: 400 15px/20px var(--rd-font-ui); text-align: left;
   cursor: pointer;
   transition: color 0.25s cubic-bezier(0.19, 1, 0.22, 1), background-color 0.25s cubic-bezier(0.19, 1, 0.22, 1);
   animation: ol-in 0.35s ease both;
@@ -103,7 +103,10 @@
 .ol-row.l2::before { width: 9px; margin-left: 3px; }
 .ol-row.l3::before { width: 6px; margin-left: 6px; }
 .ol-row > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ol-row.l2, .ol-row.l3 { color: var(--ol-faint); }
+/* Nesting: titles sit flush left and each level under a main section steps in; nested titles are a shade lighter. */
+.ol-row.l2 > span { padding-left: 16px; }
+.ol-row.l3 > span { padding-left: 32px; }
+.ol-row.l2, .ol-row.l3 { color: color-mix(in srgb, var(--rd-muted) 35%, var(--ol-faint)); }
 .ol-row.is-now, .ol-row.is-active, .ol:not(.is-scrubbing) .ol-row:hover { color: var(--rd-text); }
 .ol-row.is-now::before, .ol-row.is-active::before { background: var(--rd-text); }
 .ol-row.is-now, .ol-row.is-active { background: var(--rd-surface-2); }
