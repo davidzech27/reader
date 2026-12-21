@@ -22,7 +22,7 @@ type Source = (doc: ReaderDocument, onEntry: (e: OutlineEntry) => void, signal: 
 export interface OutlinePage { doc: ReaderDocument; words: Word[]; view: ReaderView; source?: Source }
 export interface LevelSwitch {
   /** labels: one per level that exists. at: the one on the page. voice: the one being read. more: a shorter one may exist. busy: one being written. */
-  get(): { labels: string[]; at: number; voice: number; more: boolean; busy?: number };
+  get(): { labels: string[]; at: number; voice: number; more: boolean; busy?: number; /** per level: what to say about it under the bar (name, what it keeps, how long). */ captions?: string[][] };
   /** Show a level on the page without moving the voice. */
   peek(level: number): void;
   /** Move the voice to a level. */
@@ -90,7 +90,9 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   bar.setAttribute('aria-label', 'Length');
   const list = document.createElement('div');
   list.className = 'ol-list';
-  if (levels) panel.appendChild(bar);
+  const cap = document.createElement('div'); // about the length on the page: its name, what it keeps, how long it takes
+  cap.className = 'ol-cap';
+  if (levels) panel.append(bar, cap);
   panel.appendChild(list);
   const pop = document.createElement('div');
   pop.className = 'ol-pop';
@@ -148,9 +150,27 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       b.classList.toggle('is-active', active?.kind === 'level' && active.i === i);
     });
     nav.classList.add('has-items');
+    const about = s.captions?.[active?.kind === 'level' && active.i < s.labels.length ? active.i : s.at] ?? [];
+    if (cap.dataset.text !== about.join('|')) {
+      cap.dataset.text = about.join('|');
+      cap.replaceChildren(...about.map((t, i) => Object.assign(document.createElement(i === 0 ? 'b' : 'span'), { textContent: t })));
+    }
+    placePill();
     // A level the finger is waiting on has arrived: show it.
     if (drag?.live && active?.kind === 'level' && active.i < s.labels.length && s.at !== active.i) { drag.peeked = true; levels.peek(active.i); }
   }
+  /** Put the raised pill behind the length on the page. It slides there, except the first time it has somewhere to be. */
+  function placePill(): void {
+    const b = bar.querySelector<HTMLElement>('button.is-at');
+    if (!b || !b.offsetWidth) return; // not laid out (the card has never been shown)
+    bar.style.setProperty('--pill-x', `${b.offsetLeft}px`);
+    bar.style.setProperty('--pill-y', `${b.offsetTop}px`);
+    bar.style.setProperty('--pill-w', `${b.offsetWidth}px`);
+    bar.style.setProperty('--pill-h', `${b.offsetHeight}px`);
+    if (!bar.classList.contains('is-placed')) requestAnimationFrame(() => bar.classList.add('is-placed'));
+  }
+  const pillWatch = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(placePill) : null;
+  pillWatch?.observe(bar); // the buttons change width when a length is added, and the bar has no size until the card shows
   const offLevels = levels?.subscribe(drawLevels) ?? (() => {});
 
   /* ── the sections of the page showing ── */
@@ -370,11 +390,21 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   const onKey = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
     const inField = !!(e.target as Element | null)?.closest?.('input, textarea, select, [contenteditable]');
-    if (e.key === 'Escape' && open) { sticky = false; setOpen(false); if (nav.contains(document.activeElement)) (document.activeElement as HTMLElement).blur(); return; }
+    if (e.key === 'Escape' && open) { const v = levels?.get(); if (levels && v && v.at !== v.voice) levels.cancel(); sticky = false; setOpen(false); if (nav.contains(document.activeElement)) (document.activeElement as HTMLElement).blur(); return; }
     if (e.key === 'o' && !inField) {
       sticky = !open; setOpen(sticky);
       if (sticky) setTimeout(() => (items[Math.max(0, now)]?.row ?? bar.querySelector<HTMLElement>('button'))?.focus(), 60); // once it is visible
       else (document.activeElement as HTMLElement | null)?.blur?.();
+      return;
+    }
+    // While the card is open, h / l walk the lengths: the card and the page show that length (a look, the voice stays);
+    // Enter on the button moves the voice to it, Enter on one of its titles moves the voice there, Escape puts it back.
+    if (open && levels && !inField && !e.shiftKey && (e.code === 'KeyH' || e.code === 'KeyL')) {
+      const v = levels.get();
+      const to = Math.min(v.labels.length - (v.more ? 0 : 1), Math.max(0, v.at + (e.code === 'KeyL' ? 1 : -1)));
+      e.preventDefault();
+      if (to !== v.at && !e.repeat) levels.peek(to);
+      (bar.children[to] as HTMLElement | undefined)?.focus();
       return;
     }
     // While the card is open, j / k walk its titles like down / up (elsewhere they step the voice by sentence).
@@ -408,6 +438,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       clearTimeout(leaveTimer);
       unsubscribe();
       offLevels();
+      pillWatch?.disconnect();
       finish(false);
       document.removeEventListener('pointerdown', onOutside, true);
       document.removeEventListener('keydown', onKey);

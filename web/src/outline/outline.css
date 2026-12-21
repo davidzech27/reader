@@ -143,14 +143,24 @@
 }
 .ol-levels > button:hover { color: var(--rd-text); }
 .ol-levels > button { position: relative; }
-/* Marked the way the titles are. is-voice: the level being read — dark, with a dark line, like the title of the
-   section being read. is-at: the level on the page — raised, like the title under the pointer. They part only in a peek. */
+/* is-voice: the level being read — dark text. is-at: the level on the page — the raised pill. They part only in a peek. */
 .ol-levels > button.is-voice { color: var(--rd-text); }
-.ol-levels > button.is-voice::after {
-  content: ""; position: absolute; left: 50%; bottom: 2px; width: 12px; height: 1.5px; margin-left: -6px;
-  background: var(--rd-text);
+/* Under the bar: the length on the page by name, what it keeps, how long it takes to hear. */
+.ol-cap { flex: none; display: flex; align-items: baseline; gap: 6px; min-height: 16px; padding: 6px 8px 2px; font: 400 11px/16px var(--rd-font-ui); color: var(--rd-muted); white-space: nowrap; overflow: hidden; }
+.ol-cap:empty { display: none; }
+.ol-cap > b { flex: none; font-weight: 600; color: var(--rd-text); }
+.ol-cap > span { overflow: hidden; text-overflow: ellipsis; }
+.ol-cap > span:last-child { flex: none; margin-left: auto; font-variant-numeric: tabular-nums; }
+.ol-cap > span + span::before { content: none; }
+
+/* The raised pill behind the length on the page: one piece that slides from button to button. */
+.ol-levels::before {
+  content: ""; position: absolute; left: 0; top: var(--pill-y, 0); width: var(--pill-w, 0); height: var(--pill-h, 0);
+  transform: translateX(var(--pill-x, 0)); border-radius: 6px;
+  background: var(--rd-float-solid); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); pointer-events: none;
 }
-.ol-levels > button.is-at { background: var(--rd-float-solid); color: var(--rd-text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+.ol-levels.is-placed::before { transition: transform 0.22s cubic-bezier(0.3, 0.7, 0.3, 1), width 0.22s cubic-bezier(0.3, 0.7, 0.3, 1); }
+@media (prefers-reduced-motion: reduce) { .ol-levels.is-placed::before { transition: none; } }
 .ol-levels > button.is-active { color: var(--rd-text); }
 .ol-levels > button.is-busy { animation: ol-pulse 0.8s ease-in-out infinite alternate; color: var(--rd-text); }
 .ol-levels > button:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: -2px; }
@@ -206,4 +216,7 @@
   font: 400 15px/20px var(--rd-font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   box-shadow: 0 2px 4px -1px rgba(0, 0, 0, 0.08);
   opacity: 0; pointer-events: none;
+}
+@media (max-width: 720px) {
+  .ol.is-scrubbing.is-thin[data-on="row"] .ol-cap { opacity: 0; }
 }
