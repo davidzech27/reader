@@ -148,10 +148,8 @@
 /* Under the bar: the length on the page by name, what it keeps, how long it takes to hear. */
 .ol-cap { flex: none; display: flex; align-items: baseline; gap: 6px; min-height: 16px; padding: 6px 8px 2px; font: 400 11px/16px var(--rd-font-ui); color: var(--rd-muted); white-space: nowrap; overflow: hidden; }
 .ol-cap:empty { display: none; }
-.ol-cap > b { flex: none; font-weight: 600; color: var(--rd-text); }
 .ol-cap > span { overflow: hidden; text-overflow: ellipsis; }
 .ol-cap > span:last-child { flex: none; margin-left: auto; font-variant-numeric: tabular-nums; }
-.ol-cap > span + span::before { content: none; }
 
 /* The raised pill behind the length on the page: one piece that slides from button to button. */
 .ol-levels::before {
@@ -220,3 +218,4 @@
 @media (max-width: 720px) {
   .ol.is-scrubbing.is-thin[data-on="row"] .ol-cap { opacity: 0; }
 }
+.ol-cap > span:first-child:not(:last-child) { color: var(--rd-text); }
