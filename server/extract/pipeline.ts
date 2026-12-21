@@ -7,10 +7,11 @@
  *      fingerprint so later articles built from the same template skip the measurement.
  *   3. If the browser is not available, fall back to a plain HTTP fetch with the default theme, so the app still
  *      works for simple public pages.
- *   0. By default the archives are asked first (Wayback and archive.today at once) and their copy is used when
- *      there is one; the live page is the fallback. `prefer: 'live'` turns that round.
- *   4. If the page is gone (404/410/5xx, dead host) or no longer has an article on it, the same two steps run
- *      on an archived copy (see archive.ts). The document keeps the original address and says it is archived.
+ *   4. Three routes to the page start at the same moment: the live page, the Wayback Machine's copy and
+ *      archive.today's copy (see archive.ts). The best one that works is used and the others are stopped: by
+ *      default an archived copy before the live page, with `prefer: 'live'` the other way round (see routes.ts).
+ *      An archived copy goes through the same two steps; its document keeps the original address and says it is
+ *      archived.
  */
 import { createHash } from 'node:crypto';
 import type { ReaderDocument, Theme } from '../../shared/contracts.ts';
@@ -25,7 +26,9 @@ import { BrowserError, canShowWindow, withPage } from './browser.ts';
 import type { PageOptions } from './browser.ts';
 import { fetchPage } from './fetchPage.ts';
 import type { FetchedPage } from './fetchPage.ts';
-import { assertPublicHost, parseTarget, ReaderError } from './net.ts';
+import { assertPublicHost, Cancelled, parseTarget, ReaderError } from './net.ts';
+import { decide } from './routes.ts';
+import type { Prefer, RouteName, RouteState } from './routes.ts';
 import { fallbackTheme, measureTheme, themeProbes } from './theme.ts';
 import { forgetDocument, loadDocument, saveDocument } from '../history/db.ts';
 
@@ -113,7 +116,14 @@ export function extractArchived(html: string, snap: Snapshot, target: URL, pageU
  * Load one page (the live one, or an archived copy of it when `via` is given) and turn it into a document.
  * Browser first; a plain fetch when the browser is not available.
  */
-async function load(target: URL, timings: Record<string, number>, via?: Snapshot, how?: PageOptions['via']): Promise<Result> {
+interface LoadOptions {
+  via?: Snapshot;
+  how?: PageOptions['via'];
+  /** Stops the load (another route won); it then rejects with Cancelled. */
+  signal?: AbortSignal;
+}
+
+async function load(target: URL, timings: Record<string, number>, { via, how, signal }: LoadOptions = {}): Promise<Result> {
   const clock = () => {
     const t = performance.now();
     return (name: string) => (timings[name] = Math.round(performance.now() - t));
@@ -130,7 +140,7 @@ async function load(target: URL, timings: Record<string, number>, via?: Snapshot
 
   let done = clock();
   try {
-    await withPage({ url: openUrl, via: how }, async (s) => {
+    await withPage({ url: openUrl, via: how, signal }, async (s) => {
       // The archive's toolbar and stylesheets must be gone before the page is read or measured.
       // (archive.today is not measured at all, and its header carries the capture time: left as it is.)
       if (via?.source === 'wayback') await s.page.evaluate(stripChromeExpression('wayback')).catch(() => 0);
@@ -177,6 +187,7 @@ async function load(target: URL, timings: Record<string, number>, via?: Snapshot
       done('theme');
     });
   } catch (e: any) {
+    if (signal?.aborted) throw new Cancelled(); // whatever the closed tab threw, and no second try without the browser
     if (e instanceof ReaderError) throw e;
     if (e instanceof BrowserError && e.reason === 'challenge') throw e; // the caller decides who gets to pass the check
     // Chromium missing or the page failed to load: plain fetch still serves simple public pages.
@@ -184,7 +195,7 @@ async function load(target: URL, timings: Record<string, number>, via?: Snapshot
     warned = true;
     if (via && !via.rawUrl) throw new ReaderError('fetch_failed', `${via.source} needs the browser`);
     done = clock();
-    const page: FetchedPage = await fetchPage(via?.rawUrl ?? target);
+    const page: FetchedPage = await fetchPage(via?.rawUrl ?? target, signal).catch((fe) => { throw signal?.aborted ? new Cancelled() : fe; });
     done('fetch');
     browser = false;
     theme = null;
@@ -222,8 +233,9 @@ async function load(target: URL, timings: Record<string, number>, via?: Snapshot
 
 /* ───────────────────────── archived copies ───────────────────────── */
 
+/** After this long the Wayback route starts no further capture. */
 const ARCHIVE_BUDGET_MS = 45_000;
-/** How long the default (archive-first) mode waits for an archived copy before using the live page. */
+/** How long the default (archive-first) mode keeps a loaded live page waiting for an archived copy. */
 const ARCHIVE_FIRST_WAIT_MS = Number(process.env.READER_ARCHIVE_WAIT_MS) || 10_000;
 const NO_ARCHIVE_TTL_MS = 10 * 60_000;
 const noArchive = new Map<string, number>();
@@ -257,119 +269,132 @@ async function themeFromWayback(wb: Snapshot, article: ExtractedArticle): Promis
   }
 }
 
-/** `allowHuman: false` never opens a window for archive.today's human check (used while the live page is still an option). */
-async function fromArchives(target: URL, why: 'gone' | 'empty', timings: Record<string, number>, allowHuman = true): Promise<Result | null> {
-  const key = cacheKey(target);
-  if ((noArchive.get(key) ?? 0) > Date.now()) return null;
-  const t0 = performance.now();
+/**
+ * The Wayback route: the latest good capture, then earlier ones whose content differs (the latest capture of a
+ * removed page is often the removal notice itself). One request after another, never side by side: archive.org
+ * answers bursts with 429. `seen` is told of every capture it learns of.
+ */
+async function viaWayback(target: URL, timings: Record<string, number>, signal: AbortSignal, seen: (snap: Snapshot) => void): Promise<Result | null> {
   const deadline = Date.now() + ARCHIVE_BUDGET_MS;
   const tried = new Set<string>();
-  let checkSkipped = false;
   const attempt = async (snap: Snapshot): Promise<Result | null> => {
+    if (signal.aborted) throw new Cancelled();
     if (Date.now() > deadline || tried.has(snap.openUrl)) return null;
     tried.add(snap.openUrl);
     try {
-      return await load(target, timings, snap);
+      return await load(target, timings, { via: snap, signal });
     } catch (e: any) {
+      if (e instanceof Cancelled) throw e;
       if (!(e instanceof ReaderError) || e.code === 'blocked_host') console.warn(`[extract] ${snap.source} copy of ${target.href} failed: ${e?.message ?? e}`);
       return null;
     }
   };
-  const finish = (r: Result | null) => {
-    timings.archive = Math.round(performance.now() - t0);
-    if (!r && !humanCheckPending && !checkSkipped) { // an unpassed human check is worth retrying straight away
-      if (noArchive.size > 500) noArchive.clear();
-      noArchive.set(key, Date.now() + NO_ARCHIVE_TTL_MS);
-    }
-    return r;
-  };
-
-  // Both archives are asked at once. Wayback is preferred when it has the page (the site's own look can be measured
-  // there); archive.today's answer is already on its way if it does not.
-  // archive.today: only for a page that is gone (one that merely has no article on it is not worth a second archive).
-  const today = archiveTodayLookup(target.href);
-  const todayTimings: Record<string, number> = {};
-  const viaToday = (how: PageOptions['via']) => load(target, todayTimings, today, how);
-  const todayFirst: Promise<Result | 'challenge' | null> = why !== 'gone' ? Promise.resolve(null) : viaToday('profile').catch((e: any) => {
-    if (e instanceof BrowserError && e.reason === 'challenge') return 'challenge' as const;
-    if (!(e instanceof ReaderError)) console.warn(`[extract] archive.today copy of ${target.href} failed: ${e?.message ?? e}`);
-    return null;
+  const lookup = <T>(what: string, job: Promise<T>, none: T): Promise<T> => job.catch((e) => {
+    if (signal.aborted) throw new Cancelled();
+    console.warn(`[extract] Wayback ${what} failed: ${e?.message ?? e}`);
+    return none;
   });
 
-  // 1. Wayback Machine: the latest good capture, then earlier ones whose content differs (the latest capture of a
-  //    removed page is often the removal notice itself).
-  const closest = await waybackClosest(target.href).catch((e) => (console.warn(`[extract] Wayback lookup failed: ${e?.message ?? e}`), null));
+  const closest = await lookup('lookup', waybackClosest(target.href, signal), null);
+  if (closest) seen(closest);
   let r = closest ? await attempt(closest) : null;
-  if (r) return finish(r);
-  const older = Date.now() < deadline ? await waybackHistory(target.href, why === 'gone' ? 3 : 2).catch(() => [] as Snapshot[]) : [];
-  for (const snap of older.filter((o) => o.ts !== closest?.ts).slice(0, why === 'gone' ? 2 : 1)) {
-    if ((r = await attempt(snap))) return finish(r);
+  if (r || Date.now() > deadline) return r;
+  const older = await lookup('history', waybackHistory(target.href, 3, signal), [] as Snapshot[]);
+  if (!closest && older[0]) seen(older[0]);
+  for (const snap of older.filter((o) => o.ts !== closest?.ts).slice(0, 2)) {
+    if ((r = await attempt(snap))) return r;
   }
-
-  // 2. archive.today. Its styling is its own, so the look comes from Wayback or the defaults.
-  let t = await todayFirst;
-  if (t === 'challenge' && !allowHuman) {
-    checkSkipped = true;
-    t = null;
-  } else if (t === 'challenge') {
-    // It wants a human. Nothing else has the page, so now it is worth it: a window on this machine for the person
-    // to pass the check themselves (remembered afterwards).
-    const how = canShowWindow() ? 'human' : null;
-    if (!how) console.warn(`[extract] archive.today is asking for a human check and there is no screen to show it on`);
-    t = how ? await viaToday(how).catch((e: any) => (console.warn(`[extract] archive.today copy of ${target.href} failed: ${e?.message ?? e}`), null)) : null;
-    if (!t) humanCheckPending = how ? ' archive.today asked for a human check that nobody passed: open the page again at the computer running Reader and pass it in the window that appears.' : ' archive.today asked for a human check, and the computer running Reader has no screen to show it on.';
-  }
-  r = t as Result | null;
-  if (r) {
-    const wb = closest ?? older[0];
-    const theme = wb && Date.now() < deadline ? await themeFromWayback(wb, { title: r.doc.title, blocks: r.doc.blocks, textChars: 0 }) : null;
-    r.doc.theme = theme ?? fallbackTheme();
-    r.meta.theme = theme ? 'measured' : 'fallback';
-  }
-  return finish(r);
+  return null;
 }
 
-/** Set when the last archive.today attempt stopped at an unpassed human check (for the error message). */
-let humanCheckPending = '';
+/** archive.today copies get the original site's look from a Wayback capture, or the defaults: never their own styling. */
+async function dressToday(r: Result, wb: Snapshot | undefined): Promise<Result> {
+  const theme = wb ? await themeFromWayback(wb, { title: r.doc.title, blocks: r.doc.blocks, textChars: 0 }) : null;
+  r.doc.theme = theme ?? fallbackTheme();
+  r.meta.theme = theme ? 'measured' : 'fallback';
+  return r;
+}
 
-export type Prefer = 'archive' | 'live' | 'archive-only';
+export type { Prefer } from './routes.ts';
 
 /**
- *   archive       (default) the archived copy when an archive has one, otherwise the live page
- *   live          the live page, and the archives only if it is gone or has no article on it
- *   archive-only  the archived copy or nothing
+ * The live page, the Wayback copy and archive.today's copy are all started here, at once. `decide` (routes.ts)
+ * names the winner by preference as results come in; the moment there is one, the others are stopped.
  */
 async function run(target: URL, prefer: Prefer = 'archive'): Promise<Result> {
-  const timings: Record<string, number> = {};
-  if (prefer === 'archive-only') {
-    const archived = await fromArchives(target, 'gone', timings);
-    if (archived) return archived;
-    throw new ReaderError('not_article', 'No archived copy of this page could be loaded');
+  const key = cacheKey(target);
+  const t0 = performance.now();
+  const stop = new AbortController();
+  const routes: Partial<Record<RouteName, RouteState<Result>>> = {};
+  const timings: Record<RouteName, Record<string, number>> = { live: {}, wayback: {}, 'archive.today': {} };
+  let wake = () => {};
+  const start = (name: RouteName, job: () => Promise<Result | null>) => {
+    routes[name] = { status: 'pending' };
+    Promise.resolve().then(job).then(
+      (value) => { routes[name] = value ? { status: 'ok', value } : { status: 'failed' }; },
+      (error) => { routes[name] = { status: 'failed', error, final: name === 'live' && !archivable(error) }; },
+    ).then(() => wake());
+  };
+
+  /** A Wayback capture of the page, for the look of an archive.today copy. */
+  let wb: Snapshot | undefined;
+  /** archive.today asked for a human check. No window is opened for it while another route may still have the page. */
+  let challenged = false;
+  const today = archiveTodayLookup(target.href);
+
+  if (prefer !== 'archive-only') start('live', () => load(target, timings.live, { signal: stop.signal }));
+  if ((noArchive.get(key) ?? 0) > Date.now()) {
+    routes.wayback = routes['archive.today'] = { status: 'failed' }; // both said no a moment ago
+  } else {
+    start('wayback', () => viaWayback(target, timings.wayback, stop.signal, (snap) => (wb ??= snap)));
+    start('archive.today', () => load(target, timings['archive.today'], { via: today, how: 'profile', signal: stop.signal }).catch((e: any) => {
+      if (e instanceof BrowserError && e.reason === 'challenge') challenged = true;
+      else if (!(e instanceof ReaderError) && !(e instanceof Cancelled)) console.warn(`[extract] archive.today copy of ${target.href} failed: ${e?.message ?? e}`);
+      return null;
+    }));
   }
-  let live: Promise<Result> | null = null;
-  if (prefer === 'archive') {
-    // The live page loads alongside, so falling back to it costs no extra time, and the archives get a limited
-    // wait. With the live page still an option, archive.today's human check is not worth a window yet.
-    live = load(target, {});
-    live.catch(() => {});
-    const archived = await Promise.race([
-      fromArchives(target, 'gone', timings, false).catch((ae) => (console.warn(`[extract] archives failed: ${ae?.message ?? ae}`), null)),
-      new Promise<null>((r) => setTimeout(r, ARCHIVE_FIRST_WAIT_MS, null)),
-    ]);
-    if (archived) return archived;
+
+  let patienceOver = false;
+  const patience = prefer === 'archive' ? setTimeout(() => { patienceOver = true; wake(); }, ARCHIVE_FIRST_WAIT_MS) : undefined;
+  let decision = decide(prefer, routes);
+  while (decision === 'wait') {
+    await new Promise<void>((r) => (wake = r));
+    decision = decide(prefer, routes, patienceOver);
   }
-  try {
-    return await (live ?? load(target, timings));
-  } catch (e) {
-    const why = archivable(e);
-    if (!why) throw e;
-    const archived = await fromArchives(target, why, timings).catch((ae) => (console.warn(`[extract] archive fallback failed: ${ae?.message ?? ae}`), null));
-    if (archived) return archived;
-    const check = humanCheckPending;
-    humanCheckPending = '';
-    if (e instanceof ReaderError) throw new ReaderError(e.code, `${e.message.replace(/\.? For more information.*$/, '')}. No archived copy could be loaded either.${check}`);
-    throw e;
+  clearTimeout(patience);
+  // Both archives answered, and neither has the page: they are not asked again for a while. (An unpassed human
+  // check is not an answer.)
+  const noCopy = (['wayback', 'archive.today'] as const).every((n) => routes[n]?.status === 'failed' && !((routes[n] as any).error instanceof Cancelled));
+  if (noCopy && !challenged) {
+    if (noArchive.size > 500) noArchive.clear();
+    noArchive.set(key, Date.now() + NO_ARCHIVE_TTL_MS);
   }
+  stop.abort(new Cancelled()); // the losers: their tabs close and their requests are dropped
+
+  if (decision !== 'fail') {
+    const won = (routes[decision.win] as { status: 'ok'; value: Result }).value;
+    won.meta.timings.race = Math.round(performance.now() - t0); // start to winner, all routes side by side
+    return decision.win === 'archive.today' ? dressToday(won, wb) : won;
+  }
+
+  const liveError = routes.live?.status === 'failed' ? routes.live.error : undefined;
+  const archivesCouldHelp = prefer === 'archive-only' || !!archivable(liveError);
+  let check = '';
+  if (challenged && archivesCouldHelp) {
+    // archive.today wants a human, and nothing else has the page, so now it is worth it: a window on this machine
+    // for the person to pass the check themselves (remembered afterwards).
+    if (canShowWindow()) {
+      const r = await load(target, timings['archive.today'], { via: today, how: 'human' }).catch((e: any) => (console.warn(`[extract] archive.today copy of ${target.href} failed: ${e?.message ?? e}`), null));
+      if (r) return dressToday(r, wb);
+      check = ' archive.today asked for a human check that nobody passed: open the page again at the computer running Reader and pass it in the window that appears.';
+    } else {
+      console.warn(`[extract] archive.today is asking for a human check and there is no screen to show it on`);
+      check = ' archive.today asked for a human check, and the computer running Reader has no screen to show it on.';
+    }
+  }
+  if (prefer === 'archive-only') throw new ReaderError('not_article', `No archived copy of this page could be loaded${check && `.${check}`}`);
+  if (liveError instanceof ReaderError && archivesCouldHelp) throw new ReaderError(liveError.code, `${liveError.message.replace(/\.? For more information.*$/, '')}. No archived copy could be loaded either.${check}`);
+  throw liveError;
 }
 
 /**

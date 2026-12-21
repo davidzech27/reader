@@ -18,7 +18,7 @@
  *                  and the page is read once it is through.
  */
 import path from 'node:path';
-import { BROWSER_UA, readCapped, safeFetch } from './net.ts';
+import { BROWSER_UA, Cancelled, readCapped, safeFetch } from './net.ts';
 
 export interface CapturedSheet { url: string; text: string }
 
@@ -43,6 +43,8 @@ export interface PageOptions {
   timeoutMs?: number;
   /** How to load it (see the top of this file). Default: the intercepted headless browser. */
   via?: 'profile' | 'human';
+  /** Stops the load: the tab is closed, its requests are dropped, and the call rejects. */
+  signal?: AbortSignal;
 }
 
 export class BrowserError extends Error {
@@ -86,7 +88,19 @@ function getBrowser(): Promise<any> {
 
 let active = 0;
 const waiters: (() => void)[] = [];
-const acquire = () => new Promise<void>((resolve) => { if (active < MAX_PAGES) { active++; resolve(); } else waiters.push(resolve); });
+/** A place among the MAX_PAGES tabs. A load that is cancelled while it queues gives its place up. */
+const acquire = (signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+  if (signal?.aborted) return reject(new Cancelled());
+  if (active < MAX_PAGES) { active++; return resolve(); }
+  const onAbort = () => {
+    const i = waiters.indexOf(go);
+    if (i >= 0) waiters.splice(i, 1);
+    reject(new Cancelled());
+  };
+  const go = () => { signal?.removeEventListener('abort', onAbort); resolve(); };
+  waiters.push(go);
+  signal?.addEventListener('abort', onAbort, { once: true });
+});
 const release = () => { const next = waiters.shift(); if (next) next(); else active--; };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -128,8 +142,11 @@ let profileBusy: Promise<unknown> = Promise.resolve();
 function withProfilePage<T>(opts: PageOptions, fn: (s: PageSession) => Promise<T>): Promise<T> {
   const visible = opts.via === 'human';
   const run = async (): Promise<T> => {
+    if (opts.signal?.aborted) throw new Cancelled(); // cancelled while it waited for the profile
     const { chromium } = await import('playwright');
     let context: any;
+    const onAbort = () => { context?.close().catch(() => {}); };
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
     try {
       context = await chromium.launchPersistentContext(PROFILE_DIR, {
         headless: !visible,
@@ -142,9 +159,11 @@ function withProfilePage<T>(opts: PageOptions, fn: (s: PageSession) => Promise<T
       });
     } catch (e: any) {
       const msg = String(e?.message ?? e);
+      opts.signal?.removeEventListener('abort', onAbort);
       throw new BrowserError(/Executable doesn't exist|playwright install/i.test(msg) ? 'Chromium is not installed. Run `bunx playwright install chromium` (or set CHROMIUM_PATH).' : msg.split('\n')[0], 'failed');
     }
     try {
+      if (opts.signal?.aborted) throw new Cancelled();
       const page = context.pages()[0] ?? (await context.newPage());
       const host = new URL(opts.url).host;
       await page.goto(opts.url, { waitUntil: 'load', timeout: opts.timeoutMs ?? 30_000 }).catch((e: any) => {
@@ -172,6 +191,7 @@ function withProfilePage<T>(opts: PageOptions, fn: (s: PageSession) => Promise<T
         loadSheets: async () => [],
       });
     } finally {
+      opts.signal?.removeEventListener('abort', onAbort);
       await context.close().catch(() => {});
     }
   };
@@ -183,8 +203,11 @@ function withProfilePage<T>(opts: PageOptions, fn: (s: PageSession) => Promise<T
 /** Open `url` in a fresh headless page, run `fn` against it, and close it. */
 export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Promise<T>): Promise<T> {
   if (opts.via === 'profile' || opts.via === 'human') return withProfilePage(opts, fn);
-  await acquire();
+  await acquire(opts.signal);
   let context: any;
+  // Closing the context ends the navigation and every pending call on the page.
+  const onAbort = () => { context?.close().catch(() => {}); };
+  opts.signal?.addEventListener('abort', onAbort, { once: true });
   try {
     const browser = await getBrowser();
     context = await browser.newContext({
@@ -194,6 +217,7 @@ export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Pro
       colorScheme: 'light',
       serviceWorkers: 'block',
     });
+    if (opts.signal?.aborted) throw new Cancelled();
     const page = await context.newPage();
     const sheets: CapturedSheet[] = [];
     let count = 0;
@@ -228,7 +252,7 @@ export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Pro
             referer: isMain ? undefined : opts.url,
           },
           body: method === 'POST' ? req.postDataBuffer() : undefined,
-          signal: AbortSignal.timeout(isMain ? 15_000 : 8_000),
+          signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(isMain ? 15_000 : 8_000)]) : AbortSignal.timeout(isMain ? 15_000 : 8_000),
         });
         const body = await readCapped(res, isMain ? MAX_MAIN_BYTES : MAX_SUBRESOURCE_BYTES, isMain);
         if (type === 'stylesheet' && res.ok && sheets.length < MAX_SHEETS) sheets.push({ url: finalUrl.href, text: new TextDecoder().decode(body) });
@@ -268,6 +292,7 @@ export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Pro
       loadSheets: async () => sheets,
     });
   } finally {
+    opts.signal?.removeEventListener('abort', onAbort);
     await context?.close().catch(() => {});
     release();
   }

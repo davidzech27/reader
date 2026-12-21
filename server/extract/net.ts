@@ -39,6 +39,31 @@ export class ReaderError extends Error {
   }
 }
 
+/** Thrown inside a load that was stopped because another route to the same page won (see pipeline.ts). */
+export class Cancelled extends Error {
+  constructor() { super('cancelled'); }
+}
+
+const HOST_SPACING_MS = 250;
+const nextSlot = new Map<string, number>();
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => { clearTimeout(t); reject(signal.reason); }, { once: true });
+  });
+}
+/**
+ * Start at most one request per host every HOST_SPACING_MS. For the hosts that answer bursts with 429
+ * (Wikimedia's CDN, archive.org): the asset proxy and the archive lookups both queue here.
+ */
+export async function hostSlot(host: string, signal?: AbortSignal): Promise<void> {
+  const now = Date.now(), at = Math.max(now, nextSlot.get(host) ?? 0);
+  nextSlot.set(host, at + HOST_SPACING_MS);
+  if (nextSlot.size > 2000) nextSlot.clear();
+  if (at > now) await sleep(at - now, signal);
+}
+
 export const BROWSER_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 

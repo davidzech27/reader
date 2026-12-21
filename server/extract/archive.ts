@@ -15,7 +15,7 @@
  * WAYBACK_BASE / WAYBACK_AVAILABILITY_URL / ARCHIVE_TODAY_BASE override the hosts (tests).
  */
 import { parseHTML } from 'linkedom';
-import { BROWSER_UA, safeFetch } from './net.ts';
+import { BROWSER_UA, hostSlot, safeFetch } from './net.ts';
 
 export type ArchiveSource = 'wayback' | 'archive.today';
 
@@ -183,8 +183,11 @@ export function archiveTodayContent(html: string): { html: string; capturedAt?: 
 
 const LOOKUP_TIMEOUT_MS = 7000;
 
-async function getJson(url: string): Promise<any> {
-  const { res } = await safeFetch(url, { headers: { 'user-agent': BROWSER_UA, accept: 'application/json' }, signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
+/** One lookup at a time gets a slot per archive host, so several articles opened together do not arrive as a burst. */
+async function getJson(url: string, signal?: AbortSignal): Promise<any> {
+  await hostSlot(new URL(url).host, signal);
+  const timeout = AbortSignal.timeout(LOOKUP_TIMEOUT_MS);
+  const { res } = await safeFetch(url, { headers: { 'user-agent': BROWSER_UA, accept: 'application/json' }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new Error(`HTTP ${res.status}`); }
   return res.json();
 }
@@ -195,17 +198,17 @@ function fromSnapshotUrl(snapshotUrl: string, fallbackOriginal: string): Snapsho
 }
 
 /** The most recent successful capture the availability API knows, or null. */
-export async function waybackClosest(original: string): Promise<Snapshot | null> {
-  const j = await getJson(`${wbAvailability()}?url=${encodeURIComponent(original)}`);
+export async function waybackClosest(original: string, signal?: AbortSignal): Promise<Snapshot | null> {
+  const j = await getJson(`${wbAvailability()}?url=${encodeURIComponent(original)}`, signal);
   const c = j?.archived_snapshots?.closest;
   if (!c?.available || !c.url || !c.timestamp || String(c.status) !== '200') return null;
   return fromSnapshotUrl(String(c.url), original);
 }
 
 /** Up to `limit` latest successful captures whose content differs from one another, newest first. */
-export async function waybackHistory(original: string, limit = 3): Promise<Snapshot[]> {
+export async function waybackHistory(original: string, limit = 3, signal?: AbortSignal): Promise<Snapshot[]> {
   const q = new URLSearchParams({ url: original, output: 'json', fl: 'timestamp,original', filter: 'statuscode:200', collapse: 'digest', limit: String(-limit) });
-  const rows = await getJson(`${wb()}/cdx/search/cdx?${q}`);
+  const rows = await getJson(`${wb()}/cdx/search/cdx?${q}`, signal);
   if (!Array.isArray(rows)) return [];
   return rows
     .filter((r: any) => Array.isArray(r) && /^\d{14}$/.test(r[0]) && /^https?:\/\//i.test(r[1] ?? ''))

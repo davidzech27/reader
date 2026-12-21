@@ -18,6 +18,8 @@ import {
 import { extractArticle, htmlToBlocks, parseSrcset } from './blocks.ts';
 import { ReaderError } from './net.ts';
 import { archivable, extractArchived } from './pipeline.ts';
+import { decide } from './routes.ts';
+import type { RouteState } from './routes.ts';
 import { isBlockedIp } from './net.ts';
 import { parseFontFaces, schemeFor } from './theme.ts';
 
@@ -321,6 +323,33 @@ function archiveUnit(): void {
   }
 }
 
+function routeUnit(): void {
+  console.log('routes: which of the three wins');
+  const ok: RouteState<string> = { status: 'ok', value: 'x' }, wait: RouteState<string> = { status: 'pending' }, no: RouteState<string> = { status: 'failed' };
+  const final: RouteState<string> = { status: 'failed', final: true };
+  const r = (live: RouteState<string> | undefined, wayback: RouteState<string>, today: RouteState<string>) => ({ live, wayback, 'archive.today': today });
+  // default: an archived copy before the live page
+  eq('default: Wayback wins the moment it has the page, whatever the others are doing', decide('archive', r(wait, ok, wait)), { win: 'wayback' });
+  eq('default: a loaded live page waits while an archive is still looking', decide('archive', r(ok, wait, no)), 'wait');
+  eq('default: archive.today waits for Wayback, which is preferred', decide('archive', r(ok, wait, ok)), 'wait');
+  eq('default: archive.today wins once Wayback has failed', decide('archive', r(ok, no, ok)), { win: 'archive.today' });
+  eq('default: the live page wins at once when both archives have failed', decide('archive', r(ok, no, no)), { win: 'live' });
+  eq('default: after the head start, a loaded live page is not kept waiting', decide('archive', r(ok, wait, wait), true), { win: 'live' });
+  eq('default: after the head start, a live page still loading changes nothing', decide('archive', r(wait, wait, no), true), 'wait');
+  eq('default: a gone live page leaves the archives all the time they need', decide('archive', r(no, wait, no), true), 'wait');
+  eq('default: a refused live page still gives the archives their head start', [decide('archive', r(final, wait, wait)), decide('archive', r(final, wait, wait), true)], ['wait', 'fail']);
+  eq('default: an archived copy makes up even for a refused live page', decide('archive', r(final, no, ok)), { win: 'archive.today' });
+  eq('default: nothing anywhere', decide('archive', r(no, no, no)), 'fail');
+  // live=1: the live page before the archives
+  eq('live: the live page wins the moment it loads', decide('live', r(ok, wait, wait)), { win: 'live' });
+  eq('live: a ready archived copy waits for the live page, which is preferred', decide('live', r(wait, ok, ok), true), 'wait');
+  eq('live: the copy that was loading alongside is used as soon as the live page is gone', decide('live', r(no, ok, wait)), { win: 'wayback' });
+  eq('live: gone, Wayback failed, archive.today has it', decide('live', r(no, no, ok)), { win: 'archive.today' });
+  eq('live: a refused live page ends the load; the archives are not an answer to that', decide('live', r(final, ok, wait)), 'fail');
+  // archived=1: no live page at all
+  eq('archive-only: Wayback, then archive.today, never the live page', [decide('archive-only', r(undefined, wait, ok)), decide('archive-only', r(undefined, no, ok)), decide('archive-only', r(ok, no, no))], ['wait', { win: 'archive.today' }, 'fail']);
+}
+
 /* ───────────────────────── e2e ───────────────────────── */
 
 const MIME: Record<string, string> = {
@@ -341,13 +370,17 @@ a { color: #0000ee !important; }
  *   /web/<ts>if_/<url>           replayed page (under /gone/hostile/ with the toolbar left in, the worst case)
  *   /web/<ts>id_/<url>           original bytes;  cs_ = stylesheet with url()s rewritten;  im_ etc = the file
  *   /newest/<url>                archive.today: /gone/today/* redirects to the snapshot /AbC12, anything else is 404
+ * Requests that are taken and never answered (see below) are noted as DROPPED when the other side hangs up.
  */
 function archiveRoutes(rawPath: string, url: URL, res: import('node:http').ServerResponse, origin: string): boolean {
   const send = (status: number, type: string, body: string | Buffer, headers: Record<string, string> = {}) => (res.writeHead(status, { 'content-type': type, ...headers }).end(body), true);
   if (url.pathname.startsWith('/gone/')) return send(404, 'text/html', '<h1>Not Found</h1><p>The page you are looking for has been removed.</p>');
+  // /held/<page>: the page loads, and both archives take the request and never answer it.
+  if (/^\/(wayback\/available|newest\/)/.test(url.pathname) && rawPath.includes('held')) return true;
+  if (url.pathname.startsWith('/stuck/')) return true; // /stuck/<page>: Wayback has it, and the page itself never answers
   if (url.pathname === '/wayback/available') {
     const u = url.searchParams.get('url') ?? '';
-    const has = /\/gone\/(?!today\/|never)/.test(u);
+    const has = /\/(gone|stuck)\/(?!today\/|never)/.test(u);
     return send(200, 'application/json', JSON.stringify(has
       ? { url: u, archived_snapshots: { closest: { status: '200', available: true, url: `http://web.archive.org/web/${TS}/${u}`, timestamp: TS } } }
       : { url: u, archived_snapshots: {} }));
@@ -364,7 +397,7 @@ function archiveRoutes(rawPath: string, url: URL, res: import('node:http').Serve
   const [, ts, mod = '', orig] = m;
   if (ts === TS) return send(302, 'text/plain', '', { location: `/web/${TS1}${mod}/${orig}` });
   const o = new URL(orig);
-  const rel = o.pathname.replace(/^\/gone\/(hostile\/|today\/)?/, '');
+  const rel = o.pathname.replace(/^\/(?:stuck|gone)\/(hostile\/|today\/)?/, '');
   let file: Buffer;
   try { file = readFileSync(join(FIXTURES, normalize(rel))); } catch { return send(404, 'text/html', '<h1>Wayback Machine has not archived that URL.</h1>'); }
   if (mod === 'id_') return send(200, MIME[extname(rel)] ?? 'application/octet-stream', file);
@@ -384,7 +417,9 @@ async function e2e(): Promise<void> {
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
     seen.push(`${req.method} ${url.pathname}`);
+    res.on('close', () => { if (!res.writableEnded) seen.push(`DROPPED ${url.pathname}`); });
     if (archiveRoutes(req.url ?? '/', url, res, origin)) return;
+    if (url.pathname.startsWith('/held/')) url.pathname = url.pathname.slice(5);
     if (url.pathname === '/to-metadata') return void res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data/' }).end();
     if (url.pathname === '/to-article') return void res.writeHead(301, { location: '/article.html' }).end();
     if (url.pathname === '/referer.png') {
@@ -525,11 +560,31 @@ async function e2e(): Promise<void> {
     {
       const archiveHits = () => seen.filter((x) => /wayback|\/web\/|newest|cdx/.test(x));
       check('by default the archives are asked first, even for pages that load', archiveHits().length > 0, archiveHits());
+      // All three routes at once: nobody waits for anybody to fail, and the losers are stopped.
+      const until = async (cond: () => boolean) => { for (let i = 0; i < 40 && !cond(); i++) await new Promise((r) => setTimeout(r, 50)); return cond(); };
+      const has = (re: RegExp) => seen.some((x) => re.test(x));
       seen.length = 0;
-      const lv = await app.request(`/api/extract?live=1&url=${encodeURIComponent(`${origin}/article.html`)}`);
+      let t = performance.now();
+      const lv = await app.request(`/api/extract?live=1&url=${encodeURIComponent(`${origin}/held/article.html`)}`);
+      let took = performance.now() - t;
       eq('live=1: 200 from the live page', [lv.status, lv.headers.get('x-reader-source')], [200, 'browser']);
-      check('live=1: the archives are not consulted for a page that loads', archiveHits().length === 0, archiveHits());
       await lv.body?.cancel();
+      check('live=1: both archives were asked alongside the live page', has(/^GET \/wayback\/available/) && has(/^GET \/newest\//), seen);
+      check('live=1: the live page did not wait for archives that never answer', took < 6000, took);
+      check('live=1: the archive lookups are dropped once the live page has won', await until(() => has(/^DROPPED \/wayback\/available/) && has(/^DROPPED \/newest\//)), seen);
+      const afterWin = seen.length;
+      await new Promise((r) => setTimeout(r, 600));
+      check('live=1: and nothing more is asked of the archives afterwards', seen.slice(afterWin).filter((x) => /^GET/.test(x)).length === 0, seen.slice(afterWin));
+
+      seen.length = 0;
+      t = performance.now();
+      const st = await api('/api/extract', `${origin}/stuck/themed.html`);
+      took = performance.now() - t;
+      eq('default: the archived copy is used while the live page is still loading', [st.status, st.headers.get('x-reader-source')], [200, 'wayback+browser']);
+      await st.body?.cancel();
+      check('default: the live page was asked alongside the archives', has(/^GET \/stuck\/themed\.html/), seen);
+      check('default: the archived copy did not wait for the live page to give up', took < 8000, took);
+      check('default: the live load is dropped once the archive has won', await until(() => has(/^DROPPED \/stuck\/themed\.html/)), seen);
       const live = (await (await api('/api/extract', `${origin}/themed.html`)).json()) as ReaderDocument;
       const strip = (t: any) => ({ ...t, fontFaces: t.fontFaces.map((f: any) => ({ ...f, src: '' })) });
       for (const [label, path] of [['if_ replay', '/gone/themed.html'], ['replay with the toolbar and a hostile archive stylesheet left in', '/gone/hostile/themed.html']] as const) {
@@ -576,6 +631,7 @@ async function e2e(): Promise<void> {
 
 unit();
 archiveUnit();
+routeUnit();
 if (process.argv.includes('--e2e')) await e2e();
 console.log(`\n${passed} passed, ${failures.length} failed`);
 if (failures.length) process.exit(1);

@@ -3,7 +3,7 @@
  * Forwards Range / conditional headers, sends a plausible Referer (hotlink protection), and
  * answers with permissive CORS + caching. Same SSRF guard as extraction (every redirect hop).
  */
-import { BROWSER_UA, parseTarget, ReaderError, safeFetch } from './net.ts';
+import { BROWSER_UA, hostSlot, parseTarget, ReaderError, safeFetch } from './net.ts';
 
 const MAX_STATIC_BYTES = 30 * 1024 * 1024; // images, fonts
 const MAX_MEDIA_BYTES = 500 * 1024 * 1024; // video, audio (per response; Range keeps them small)
@@ -40,21 +40,12 @@ function refererFor(target: URL, ref: string | null): string {
   return `${target.origin}/`;
 }
 
-const HOST_SPACING_MS = 250;
-const nextSlot = new Map<string, number>();
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(signal.reason);
     const t = setTimeout(resolve, ms);
     signal.addEventListener('abort', () => { clearTimeout(t); reject(signal.reason); }, { once: true });
   });
-}
-/** Start at most one upstream request per host every HOST_SPACING_MS. */
-async function hostSlot(host: string, signal: AbortSignal): Promise<void> {
-  const now = Date.now(), at = Math.max(now, nextSlot.get(host) ?? 0);
-  nextSlot.set(host, at + HOST_SPACING_MS);
-  if (nextSlot.size > 2000) nextSlot.clear();
-  if (at > now) await sleep(at - now, signal);
 }
 
 export async function proxyAsset(rawUrl: string, ref: string | null, req: Request): Promise<Response> {

@@ -26,7 +26,7 @@ export function decodeHtml(bytes: Uint8Array, contentType: string): string {
   }
 }
 
-export async function fetchPage(rawUrl: string | URL): Promise<FetchedPage> {
+export async function fetchPage(rawUrl: string | URL, signal?: AbortSignal): Promise<FetchedPage> {
   const { res, url } = await safeFetch(rawUrl, {
     headers: {
       'user-agent': BROWSER_UA,
@@ -34,7 +34,7 @@ export async function fetchPage(rawUrl: string | URL): Promise<FetchedPage> {
       'accept-language': 'en-US,en;q=0.9',
       'upgrade-insecure-requests': '1',
     },
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]) : AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
   if (!res.ok) {
     await res.body?.cancel().catch(() => {});
