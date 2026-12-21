@@ -107,7 +107,7 @@
 .ol-row.is-now, .ol-row.is-active, .ol:not(.is-scrubbing) .ol-row:hover { color: var(--rd-text); }
 .ol-row.is-now::before, .ol-row.is-active::before { background: var(--rd-text); }
 .ol-row.is-now, .ol-row.is-active { background: var(--rd-surface-2); }
-.ol.is-scrubbing .ol-row.is-now:not(.is-active) { background: rgba(0, 0, 0, 0.02); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.12), inset 0 0 0 0.5px rgba(0, 0, 0, 0.05); } /* the ghost: where the voice is, pressed in */
+.ol.is-scrubbing .ol-row.is-now:not(.is-active) { background: rgba(0, 0, 0, 0.025); box-shadow: inset 0 2px 5px -1px rgba(0, 0, 0, 0.08), inset 0 0 6px rgba(0, 0, 0, 0.03); } /* the ghost: where the voice is, pressed in */
 .ol-row:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: -2px; }
 
 @keyframes ol-in { from { opacity: 0; } }
@@ -163,7 +163,7 @@
 .ol-levels::after {
   content: ""; position: absolute; left: 0; top: var(--pill-y, 0); width: var(--ghost-w, 0); height: var(--pill-h, 0);
   transform: translateX(var(--ghost-x, 0)); border-radius: 6px;
-  background: rgba(0, 0, 0, 0.035); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.14), inset 0 0 0 0.5px rgba(0, 0, 0, 0.05);
+  background: rgba(0, 0, 0, 0.03); box-shadow: inset 0 2px 5px -1px rgba(0, 0, 0, 0.09), inset 0 0 6px rgba(0, 0, 0, 0.03);
   opacity: 0; pointer-events: none; transition: opacity 0.18s ease;
 }
 .ol-levels.has-ghost::after { opacity: 1; }
