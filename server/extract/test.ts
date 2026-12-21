@@ -434,6 +434,10 @@ async function e2e(): Promise<void> {
     const full = 'style="border:0;position:fixed;left:0;top:0;width:100vw;height:100vh"';
     if (url.pathname === '/framed/same') return page(`<body style="margin:0"><iframe src="/themed.html" ${full}></iframe></body>`);
     if (url.pathname === '/framed/cross') return page(`<body style="margin:0"><iframe sandbox="allow-scripts" src="${origin.replace('127.0.0.1', 'localhost')}/themed.html" ${full}></iframe></body>`);
+    // …and one with a little of its own, as hosts of user documents have: a title bar, buttons, a notice.
+    if (url.pathname === '/framed/host') return page(`<body style="margin:0"><header style="height:80px"><h1>Night Watch</h1><button>Copy link</button><button>Sign in</button><button>Duplicate</button></header>
+<iframe sandbox="allow-scripts" src="${origin.replace('127.0.0.1', 'localhost')}/themed.html" style="border:0;position:fixed;left:0;top:80px;width:100vw;height:calc(100vh - 80px)"></iframe>
+<footer><p>Content is user-generated and unverified. By using it, you agree others may see what you submit.</p><p>Content is user-generated and unverified. By using it, you agree others may see what you submit. <a href="/more">Learn more</a> or report.</p></footer></body>`);
     if (url.pathname === '/framed/nested') return page(`<body style="margin:0"><iframe src="/framed/same" ${full}></iframe></body>`);
     if (url.pathname === '/framed/set') return page(`<frameset cols="20%,80%"><frame src="/framed/menu"><frame src="/themed.html"></frameset>`);
     if (url.pathname === '/framed/menu') return page(`<body><a href="/themed.html">Night Watch</a></body>`);
@@ -643,7 +647,7 @@ async function e2e(): Promise<void> {
       const strip = (t: any) => ({ ...t, fontFaces: t.fontFaces.map((f: any) => ({ ...f, src: '' })) });
       for (const [label, path, frameOrigin] of [
         ['a frame filling the page', '/framed/same', origin], ['a sandboxed frame from another origin', '/framed/cross', origin.replace('127.0.0.1', 'localhost')],
-        ['a frame inside a frame', '/framed/nested', origin], ['an old frameset: the wide frame, not the menu', '/framed/set', origin],
+        ['a frame inside a frame', '/framed/nested', origin], ['a host page with a title bar and a notice of its own around the frame', '/framed/host', origin.replace('127.0.0.1', 'localhost')], ['an old frameset: the wide frame, not the menu', '/framed/set', origin],
       ] as const) {
         const r = await liveOf(path);
         const doc = (await r.json()) as ReaderDocument;

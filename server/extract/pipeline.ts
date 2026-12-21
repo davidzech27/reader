@@ -35,6 +35,11 @@ import { forgetDocument, loadDocument, saveDocument } from '../history/db.ts';
 
 /** Below this even the rendered page is not an article. */
 const MIN_CHARS = 140;
+/**
+ * A page with less text than this of its own may be a wrapper: a title, a few buttons and a notice around a frame
+ * that holds the real document. If one frame fills it, that frame is read too, and wins when it has more to say.
+ */
+const WRAPPER_CHARS = 1500;
 
 const DOC_TTL_MS = 10 * 60_000;
 const THEME_TTL_MS = 60 * 60_000;
@@ -167,8 +172,8 @@ async function load(target: URL, timings: Record<string, number>, { via, signal 
       let measured: PageSession = s;
       let measuredUrl = tabUrl;
       let sheetHtml = html;
-      if (!snap && (!article || article.textChars < MIN_CHARS)) {
-        // No article on the page itself. If it is a wrapper around one big frame, the article is that frame's document.
+      if (!snap && (!article || article.textChars < WRAPPER_CHARS)) {
+        // Little or nothing on the page itself. If it is a wrapper around one big frame, the article is that frame's document.
         done = clock();
         const frame = await s.mainFrame();
         const frameUrl = frame ? await frame.url() : '';
@@ -176,7 +181,7 @@ async function load(target: URL, timings: Record<string, number>, { via, signal 
           await assertPublicHost(parseTarget(frameUrl));
           const inner = await frame.content();
           const found = extractArticle(inner, frameUrl);
-          if (found && found.textChars >= MIN_CHARS) {
+          if (found && found.textChars >= MIN_CHARS && found.textChars > (article?.textChars ?? 0)) {
             article = found;
             measured = { ...s, page: frame };
             measuredUrl = frameUrl;

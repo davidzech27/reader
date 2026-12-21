@@ -13,10 +13,23 @@
  * of the tab and sends the person's taps and typing back. Once passed, the profile remembers it.
  *
  * Setup: `bunx playwright install chromium` once. CHROMIUM_PATH points at another Chromium/Chrome binary.
- * READER_BROWSER=window runs it with a real window instead of headless (some checks only pass that way).
- * READER_PROFILE moves the profile.
+ * READER_PROFILE moves the profile. READER_BROWSER chooses how the browser runs:
+ *   (unset)   headless, started by Playwright
+ *   window    the same with a real window
+ *   own       an ordinary Chrome: the Chrome installed on this machine, started the way a person starts it (its own
+ *             window, its own profile next to the other one), which the reader then attaches to and looks into.
+ *             Nothing about it is altered, so sites treat it as the browser it is; and it is a browser the person
+ *             can also use directly: a check can be passed in its window as well as through the reader.
+ *             READER_CHROME_ARGS adds launch arguments (space separated).
+ *             READER_CHROME_UNMARKED=1: Chrome marks itself to pages as program-driven (navigator.webdriver)
+ *             whenever something is attached to it, as the reader is. This starts it without that mark. It is the one
+ *             thing about the browser that is then not as Chrome would have it, and it is for a reader one person
+ *             uses at their own pace, with any check still passed by that person: sites use the mark to keep out
+ *             bulk traffic, which this must never become.
  */
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import type { CheckInput, PendingCheck } from '../../shared/contracts.ts';
 import path from 'node:path';
 import { startGuard } from './guard.ts';
@@ -70,8 +83,68 @@ const CHECK_VIEWPORT = { width: 420, height: 640 };
 const profileDir = () => process.env.READER_PROFILE || path.join(import.meta.dirname, '../../data/browser-profile');
 const windowed = () => process.env.READER_BROWSER === 'window';
 
-interface Session { context: any; guard: Guard }
+const own = () => process.env.READER_BROWSER === 'own';
+
+interface Session { context: any; guard: Guard; stop(): Promise<void> }
 let sessionPromise: Promise<Session> | null = null;
+
+const notInstalled = () => new BrowserError('Chromium is not installed. Run `bunx playwright install chromium` (or set CHROMIUM_PATH).', 'not_installed');
+
+/** The Chrome a person on this machine would use, else whatever Chromium Playwright has. */
+function installedChrome(chromium: any): string {
+  const candidates = [
+    process.env.CHROMIUM_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    `${process.env.PROGRAMFILES ?? 'C:\\Program Files'}\\Google\\Chrome\\Application\\chrome.exe`,
+    '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+  ];
+  for (const c of candidates) if (c && existsSync(c)) return c;
+  const bundled: string = chromium.executablePath();
+  if (!existsSync(bundled)) throw notInstalled();
+  return bundled;
+}
+
+/**
+ * READER_BROWSER=own. Chrome is started as an ordinary program, not by Playwright: no automation switches, its own
+ * name and version, a normal window. The reader then attaches over Chrome's remote-debugging port (bound to
+ * loopback, on a port Chrome picks) and opens its tabs there. The guard is still its only way out.
+ */
+async function startOwn(chromium: any, guard: Guard): Promise<{ context: any; stop(): Promise<void> }> {
+  const dir = `${profileDir()}-chrome`; // not shared with the Playwright browser: two versions must not write one profile
+  mkdirSync(dir, { recursive: true });
+  const portFile = path.join(dir, 'DevToolsActivePort');
+  rmSync(portFile, { force: true });
+  const child = spawn(installedChrome(chromium), [
+    `--user-data-dir=${dir}`, '--remote-debugging-port=0',
+    `--proxy-server=http://127.0.0.1:${guard.port}`, '--proxy-bypass-list=<-loopback>',
+    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    '--no-first-run', '--no-default-browser-check', `--window-size=${VIEWPORT.width},${VIEWPORT.height}`,
+    ...(process.env.READER_CHROME_UNMARKED === '1' ? ['--disable-blink-features=AutomationControlled'] : []),
+    ...(process.env.READER_CHROME_ARGS ?? '').split(/\s+/).filter(Boolean),
+    'about:blank',
+  ], { stdio: 'ignore' });
+  let exited = false;
+  child.once('exit', () => { exited = true; });
+  child.once('error', () => { exited = true; });
+  const stop = async () => { if (!exited) child.kill(); };
+  try {
+    let port = '';
+    for (let i = 0; i < 150 && !port; i++) {
+      if (exited) throw new Error('Chrome closed as soon as it was started (is another Chrome already using this profile?)');
+      try { port = readFileSync(portFile, 'utf8').split('\n')[0].trim(); } catch { /* not written yet */ }
+      if (!port) await sleep(100);
+    }
+    if (!/^\d+$/.test(port)) throw new Error('Chrome did not say where to attach');
+    const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+    const context = browser.contexts()[0];
+    if (!context) throw new Error('Chrome has no window to open tabs in');
+    child.once('exit', () => context.emit('close')); // the person closed it: the next page starts it again
+    return { context, stop: async () => { await browser.close().catch(() => {}); await stop(); } };
+  } catch (e) {
+    await stop();
+    throw e;
+  }
+}
 
 function getSession(): Promise<Session> {
   if (!sessionPromise) {
@@ -81,28 +154,33 @@ function getSession(): Promise<Session> {
       catch { throw new BrowserError('The "playwright" package is not installed. Run `bun install`.', 'not_installed'); }
       const guard = await startGuard();
       try {
-        const context = await chromium.launchPersistentContext(profileDir(), {
-          headless: !windowed(),
-          // The full browser in both cases (not the cut-down headless shell), so the profile behaves the same in each.
-          ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : { channel: 'chromium' }),
-          proxy: { server: `http://127.0.0.1:${guard.port}`, bypass: '<-loopback>' },
-          // Nothing may leave except through the guard.
-          args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
-          // With a window it says what it is. Headless, its own name would be "HeadlessChrome".
-          ...(windowed() ? {} : { userAgent: BROWSER_UA }),
-          viewport: VIEWPORT,
-          locale: 'en-US',
-          colorScheme: 'light',
-          serviceWorkers: 'block',
-        });
-        context.on('close', () => { sessionPromise = null; guard.close().catch(() => {}); });
-        return { context, guard };
+        let context: any, stop: () => Promise<void>;
+        if (own()) ({ context, stop } = await startOwn(chromium, guard));
+        else {
+          context = await chromium.launchPersistentContext(profileDir(), {
+            headless: !windowed(),
+            // The full browser in both cases (not the cut-down headless shell), so the profile behaves the same in each.
+            ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : { channel: 'chromium' }),
+            proxy: { server: `http://127.0.0.1:${guard.port}`, bypass: '<-loopback>' },
+            // Nothing may leave except through the guard.
+            args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
+            // With a window it says what it is. Headless, its own name would be "HeadlessChrome".
+            ...(windowed() ? {} : { userAgent: BROWSER_UA }),
+            viewport: VIEWPORT,
+            locale: 'en-US',
+            colorScheme: 'light',
+            serviceWorkers: 'block',
+          });
+          stop = () => context.close();
+        }
+        const mine = sessionPromise;
+        context.on('close', () => { if (sessionPromise === mine) sessionPromise = null; guard.close().catch(() => {}); });
+        return { context, guard, stop };
       } catch (e: any) {
         await guard.close().catch(() => {});
+        if (e instanceof BrowserError) throw e;
         const msg = String(e?.message ?? e);
-        throw /Executable doesn't exist|playwright install|ENOENT/i.test(msg)
-          ? new BrowserError('Chromium is not installed. Run `bunx playwright install chromium` (or set CHROMIUM_PATH).', 'not_installed')
-          : new BrowserError(msg.split('\n')[0], 'failed');
+        throw /Executable doesn't exist|playwright install|ENOENT/i.test(msg) ? notInstalled() : new BrowserError(msg.split('\n')[0], 'failed');
       }
     })();
     sessionPromise.catch(() => { sessionPromise = null; });
@@ -270,6 +348,10 @@ export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Pro
     if (opts.signal?.aborted) throw new Cancelled();
     page = await context.newPage();
     if (opts.signal?.aborted) throw new Cancelled();
+    if (own()) { // an ordinary Chrome's tab is as big as its window and follows the system's colours: pin both
+      await page.setViewportSize(VIEWPORT);
+      await page.emulateMedia({ colorScheme: 'light' });
+    }
     const sheets: Promise<CapturedSheet | null>[] = [];
     let count = 0;
     let frames = false;
@@ -327,7 +409,7 @@ export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Pro
 /** Start Chromium ahead of the first request, and say clearly at startup whether it is there. */
 export function warmBrowser(): void {
   getSession().then(
-    () => console.log(`  browser: ready (${windowed() ? 'with a window' : 'headless'}, profile kept in ${profileDir()})`),
+    () => console.log(`  browser: ready (${own() ? 'an ordinary Chrome the reader looks into' : windowed() ? 'with a window' : 'headless'}, profile kept in ${profileDir()}${own() ? '-chrome' : ''})`),
     (e: Error) => console.warn(`  browser: unavailable (${e.message}) Until it is, pages are fetched directly: no scripts, default colours and fonts.`),
   );
 }
@@ -335,5 +417,5 @@ export function warmBrowser(): void {
 export async function closeBrowser(): Promise<void> {
   const p = sessionPromise;
   sessionPromise = null;
-  if (p) await p.then((s) => s.context.close().then(() => s.guard.close())).catch(() => {});
+  if (p) await p.then((s) => s.stop().then(() => s.guard.close())).catch(() => {});
 }
