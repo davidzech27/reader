@@ -14,23 +14,26 @@
  *
  * Setup: `bunx playwright install chromium` once. CHROMIUM_PATH points at another Chromium/Chrome binary.
  * READER_PROFILE moves the profile. READER_BROWSER chooses how the browser runs:
- *   own       (the default wherever there is a screen) an ordinary Chrome: the Chrome installed on this machine,
- *             started the way a person starts it (its own window, its own profile next to the other one), which
- *             the reader then attaches to and looks into. It is a browser the person can also use directly: a
- *             check can be passed in its window as well as through the reader.
- *             READER_CHROME_ARGS adds launch arguments (space separated).
- *             Chrome marks itself to pages as program-driven (navigator.webdriver) whenever something is attached
- *             to it, as the reader is, and sites that check for bots turn such a browser away before a person can
- *             do anything. So it is started without that mark. That is the one thing about the browser that is not
- *             as Chrome would have it, and it is for a reader one person uses at their own pace, with any check
- *             still passed by that person: sites use the mark to keep out bulk traffic, which this must never
- *             become. READER_CHROME_UNMARKED=0 leaves the mark on.
- *   headless  (the default on a machine with no screen) no window, started by Playwright
- *   window    the same with a real window
+ *   own         (the default) an ordinary Chrome: the Chrome installed on this machine, started as a program of
+ *               its own with its own profile (next to the other one), which the reader then attaches to and looks
+ *               into. It has no window, so nothing appears on the screen of the machine running the reader; a check
+ *               is passed through the reader's own page.
+ *   own-window  the same Chrome with its window, for a check that will not pass without one. It is then also a
+ *               browser the person can use directly.
+ *               For both: READER_CHROME_ARGS adds launch arguments (space separated).
+ *               Sites that check for bots turn away a browser that says it is driven by a program, before a person
+ *               can do anything. Chrome says so in two ways when the reader is attached: a mark pages can read
+ *               (navigator.webdriver), and, without a window, the name "HeadlessChrome". It is started without the
+ *               mark and under its plain name, "Chrome", same version. Those are the only things about it that are
+ *               not as Chrome would have them, and they are for a reader one person uses at their own pace, with any
+ *               check still passed by that person: sites look for them to keep out bulk traffic, which this must
+ *               never become. READER_CHROME_UNMARKED=0 leaves both as Chrome has them.
+ *   headless    no window, started by Playwright (says it is automated)
+ *   window      the same with a real window
  */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { CheckInput, PendingCheck } from '../../shared/contracts.ts';
 import path from 'node:path';
 import { startGuard } from './guard.ts';
@@ -82,15 +85,14 @@ const VIEWPORT = { width: 1280, height: 900 };
 const CHECK_VIEWPORT = { width: 420, height: 640 };
 
 const profileDir = () => process.env.READER_PROFILE || path.join(import.meta.dirname, '../../data/browser-profile');
-/** A window needs a screen: always there on macOS and Windows, not on a Linux server. */
-const hasScreen = () => process.platform === 'darwin' || process.platform === 'win32' || !!process.env.DISPLAY || !!process.env.WAYLAND_DISPLAY;
-const mode = (): 'own' | 'window' | 'headless' => {
+type Mode = 'own' | 'own-window' | 'headless' | 'window';
+const mode = (): Mode => {
   const asked = process.env.READER_BROWSER;
-  return asked === 'own' || asked === 'window' || asked === 'headless' ? asked : hasScreen() ? 'own' : 'headless';
+  return asked === 'own-window' || asked === 'headless' || asked === 'window' ? asked : 'own';
 };
 const windowed = () => mode() === 'window';
-
-const own = () => mode() === 'own';
+const own = () => mode() === 'own' || mode() === 'own-window';
+const unmarked = () => process.env.READER_CHROME_UNMARKED !== '0';
 
 interface Session { context: any; guard: Guard; stop(): Promise<void> }
 let sessionPromise: Promise<Session> | null = null;
@@ -111,29 +113,16 @@ function installedChrome(chromium: any): string {
   return bundled;
 }
 
-/**
- * Chrome is started as an ordinary program, not by Playwright: no automation switches, its own
- * name and version, a normal window. The reader then attaches over Chrome's remote-debugging port (bound to
- * loopback, on a port Chrome picks) and opens its tabs there. The guard is still its only way out.
- */
-async function startOwn(chromium: any, guard: Guard): Promise<{ context: any; stop(): Promise<void> }> {
-  const dir = `${profileDir()}-chrome`; // not shared with the Playwright browser: two versions must not write one profile
-  mkdirSync(dir, { recursive: true });
+interface Chrome { port: string; /** e.g. "Chrome/158.0.8127.88" */ product: string; userAgent: string; stop(): Promise<void>; onExit(fn: () => void): void }
+
+/** Start Chrome as an ordinary program and wait until it says where to attach. */
+async function startChrome(exe: string, dir: string, args: string[]): Promise<Chrome> {
   const portFile = path.join(dir, 'DevToolsActivePort');
   rmSync(portFile, { force: true });
-  const child = spawn(installedChrome(chromium), [
-    `--user-data-dir=${dir}`, '--remote-debugging-port=0',
-    `--proxy-server=http://127.0.0.1:${guard.port}`, '--proxy-bypass-list=<-loopback>',
-    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-    '--no-first-run', '--no-default-browser-check', `--window-size=${VIEWPORT.width},${VIEWPORT.height}`,
-    ...(process.env.READER_CHROME_UNMARKED !== '0' ? ['--disable-blink-features=AutomationControlled'] : []),
-    ...(process.env.READER_CHROME_ARGS ?? '').split(/\s+/).filter(Boolean),
-    'about:blank',
-  ], { stdio: 'ignore' });
+  const child = spawn(exe, [`--user-data-dir=${dir}`, '--remote-debugging-port=0', ...args, 'about:blank'], { stdio: 'ignore' });
   let exited = false;
-  child.once('exit', () => { exited = true; });
-  child.once('error', () => { exited = true; });
-  const stop = async () => { if (!exited) child.kill(); };
+  const gone = new Promise<void>((r) => { child.once('exit', () => { exited = true; r(); }); child.once('error', () => { exited = true; r(); }); });
+  const stop = async () => { if (!exited) { child.kill(); await Promise.race([gone, sleep(5000)]); } };
   try {
     let port = '';
     for (let i = 0; i < 150 && !port; i++) {
@@ -142,13 +131,58 @@ async function startOwn(chromium: any, guard: Guard): Promise<{ context: any; st
       if (!port) await sleep(100);
     }
     if (!/^\d+$/.test(port)) throw new Error('Chrome did not say where to attach');
-    const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
-    const context = browser.contexts()[0];
-    if (!context) throw new Error('Chrome has no window to open tabs in');
-    child.once('exit', () => context.emit('close')); // the person closed it: the next page starts it again
-    return { context, stop: async () => { await browser.close().catch(() => {}); await stop(); } };
+    const v = (await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()) as { Browser?: string; 'User-Agent'?: string };
+    return { port, product: v.Browser ?? '', userAgent: v['User-Agent'] ?? '', stop, onExit: (fn) => void gone.then(fn) };
   } catch (e) {
     await stop();
+    throw e;
+  }
+}
+
+/**
+ * The ordinary Chrome (see the top of this file): started as a program of its own, not by Playwright, with no
+ * automation switches. The reader attaches over Chrome's remote-debugging port (bound to loopback, on a port Chrome
+ * picks) and opens its tabs there. The guard is still its only way out.
+ */
+async function startOwn(chromium: any, guard: Guard): Promise<{ context: any; stop(): Promise<void> }> {
+  const dir = `${profileDir()}-chrome`; // not shared with the Playwright browser: two versions must not write one profile
+  mkdirSync(dir, { recursive: true });
+  const exe = installedChrome(chromium);
+  const hidden = mode() === 'own';
+  const args = (userAgent?: string) => [
+    `--proxy-server=http://127.0.0.1:${guard.port}`, '--proxy-bypass-list=<-loopback>',
+    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    '--no-first-run', '--no-default-browser-check', `--window-size=${VIEWPORT.width},${VIEWPORT.height}`,
+    ...(hidden ? ['--headless=new'] : []),
+    ...(unmarked() ? ['--disable-blink-features=AutomationControlled'] : []),
+    ...(userAgent ? [`--user-agent=${userAgent}`] : []),
+    // Chrome refuses to run as root with its sandbox on (a container; never a person's own machine).
+    ...(process.platform === 'linux' && process.getuid?.() === 0 ? ['--no-sandbox'] : []),
+    ...(process.env.READER_CHROME_ARGS ?? '').split(/\s+/).filter(Boolean),
+  ];
+  // Without a window Chrome calls itself "HeadlessChrome". Its plain name is the same string with "Chrome" in that
+  // place; the version is whatever this Chrome is, so it is read from the browser itself (and again after an update).
+  const nameFile = path.join(dir, 'reader-user-agent.txt');
+  const plainName = hidden && unmarked();
+  let saved = '';
+  if (plainName) try { saved = readFileSync(nameFile, 'utf8').trim(); } catch { /* first start */ }
+  let chrome = await startChrome(exe, dir, args(saved || undefined));
+  const major = /\/(\d+)\./.exec(chrome.product)?.[1];
+  if (plainName && major && (/Headless/.test(chrome.userAgent) || /Chrome\/(\d+)/.exec(chrome.userAgent)?.[1] !== major)) {
+    const plain = chrome.userAgent.replace('HeadlessChrome/', 'Chrome/').replace(/Chrome\/\d+/, `Chrome/${major}`);
+    await chrome.stop();
+    writeFileSync(nameFile, plain);
+    chrome = await startChrome(exe, dir, args(plain));
+  }
+  try {
+    const browser = await chromium.connectOverCDP(`http://127.0.0.1:${chrome.port}`);
+    const context = browser.contexts()[0];
+    if (!context) throw new Error('Chrome has no window to open tabs in');
+    chrome.onExit(() => context.emit('close')); // it was closed: the next page starts it again
+    const running = chrome;
+    return { context, stop: async () => { await browser.close().catch(() => {}); await running.stop(); } };
+  } catch (e) {
+    await chrome.stop();
     throw e;
   }
 }
@@ -416,7 +450,7 @@ export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Pro
 /** Start Chromium ahead of the first request, and say clearly at startup whether it is there. */
 export function warmBrowser(): void {
   getSession().then(
-    () => console.log(`  browser: ready (${own() ? 'an ordinary Chrome the reader looks into' : windowed() ? 'with a window' : 'headless'}, profile kept in ${profileDir()}${own() ? '-chrome' : ''})`),
+    () => console.log(`  browser: ready (${{ own: 'an ordinary Chrome, no window', 'own-window': 'an ordinary Chrome, with its window', headless: 'Playwright, headless', window: 'Playwright, with a window' }[mode()]}; profile kept in ${profileDir()}${own() ? '-chrome' : ''})`),
     (e: Error) => console.warn(`  browser: unavailable (${e.message}) Until it is, pages are fetched directly: no scripts, default colours and fonts.`),
   );
 }
