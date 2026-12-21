@@ -79,11 +79,11 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   nav.setAttribute('aria-label', 'Outline');
   const ticks = document.createElement('div');
   ticks.className = 'ol-ticks';
-  // How far the voice has got, as a line down the side of the ticks that fills from the top.
-  const rail = document.createElement('span');
-  rail.className = 'ol-rail';
-  const railFill = rail.appendChild(document.createElement('b'));
-  ticks.appendChild(rail);
+  // How far the voice has got: one more line among the ticks, dark, that travels down the column as the voice reads
+  // (Lab: or no extra line, and the ticks it has passed turn dark instead).
+  const mark = document.createElement('span');
+  mark.className = 'ol-mark';
+  ticks.appendChild(mark);
   const panel = document.createElement('div');
   panel.className = 'ol-panel';
   const label = document.createElement('div');
@@ -190,8 +190,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     for (const w of next.words) if (!firstWord.has(w.blockId)) firstWord.set(w.blockId, w.index);
     items = []; now = -1;
     if (active?.kind === 'row') active = null;
-    ticks.replaceChildren(rail); list.replaceChildren();
-    railFill.style.height = '0px';
+    ticks.replaceChildren(mark); list.replaceChildren();
     nav.classList.remove('is-error');
     label.textContent = '';
     if (drag?.live) next.view.setInteractionMode('scrubbing'); // a press is under way: this page is a peek too
@@ -239,25 +238,26 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     repin();
   }
 
-  /** Fill the rail down to where the voice is: at a tick when its section starts, part-way to the next as it is read. */
-  function drawRail(i: number, wordIndex: number): void {
+  /** Put the travelling line where the voice is: on a tick when its section starts, part-way to the next as it is read. */
+  function drawMark(i: number, wordIndex: number): void {
     if (!items.length || !page) return;
-    const mid = (k: number) => items[k].tick.offsetTop + items[k].tick.offsetHeight / 2 - rail.offsetTop;
-    const from = i < 0 ? 0 : mid(i), to = i + 1 < items.length ? mid(i + 1) : rail.offsetHeight;
+    const mid = (k: number) => items[k].tick.offsetTop + items[k].tick.offsetHeight / 2;
+    const from = i < 0 ? 6 : mid(i), to = i + 1 < items.length ? mid(i + 1) : ticks.clientHeight - 6;
     const a = i < 0 ? 0 : items[i].word, b = i + 1 < items.length ? items[i + 1].word : page.words.length;
     const f = b > a ? Math.min(1, Math.max(0, (wordIndex - a) / (b - a))) : 0;
-    const ended = player.getState().status === 'ended';
-    railFill.style.height = `${(ended ? rail.offsetHeight : from + (to - from) * f).toFixed(1)}px`;
+    const y = player.getState().status === 'ended' ? ticks.clientHeight - 6 : from + (to - from) * f;
+    mark.style.transform = `translateY(${(y - 0.75).toFixed(1)}px)`;
   }
 
   function markNow(wordIndex: number): void {
     let i = -1;
     while (i + 1 < items.length && items[i + 1].word <= wordIndex) i++;
-    drawRail(i, wordIndex);
+    drawMark(i, wordIndex);
     if (i === now) return;
     if (now >= 0 && items[now]) { items[now].tick.classList.remove('is-now'); items[now].row.classList.remove('is-now'); }
     now = i;
     if (i >= 0) { items[i].tick.classList.add('is-now'); items[i].row.classList.add('is-now'); }
+    items.forEach((it, k) => it.tick.classList.toggle('is-done', k <= i));
   }
 
   function setActive(t: Target): void {

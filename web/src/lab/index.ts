@@ -19,6 +19,8 @@ export interface LabSettings {
   doubleTap: boolean;
   /** Outline card: 'hold' = the voice follows on release; 'look' = only the page moves, a button moves the voice. */
   peek: 'hold' | 'look' | 'off';
+  /** Progress beside the page: a dark line that travels down the outline's ticks, or the ticks passed turn dark. */
+  progress: 'line' | 'ticks';
   /** The voice waits while the outline card is pressed. */
   peekPause: boolean;
   /** Narrow screens: the card thins to its marks while pressed. */
@@ -37,7 +39,7 @@ export interface LabSettings {
 
 export const LAB_DEFAULTS: LabSettings = {
   wordDrag: true, wordGrab: 18, dragVoice: 'keeps', edgeZone: 90, edgeSpeed: 900, doubleTap: false,
-  peek: 'hold', peekPause: false, shrink: true, speedPause: false, holdMs: 250, select: 'off', trace: false, preload: true,
+  peek: 'hold', progress: 'line', peekPause: false, shrink: true, speedPause: false, holdMs: 250, select: 'off', trace: false, preload: true,
 };
 
 const KEY = 'reader.lab';
@@ -70,6 +72,7 @@ function paint(): void {
   c.toggle('lab-select-mouse', current.select === 'mouse');
   c.toggle('lab-select-all', current.select === 'all');
   c.toggle('lab-look', current.peek === 'look');
+  c.toggle('lab-prog-ticks', current.progress === 'ticks');
   c.toggle('lab-drag', current.wordDrag);
   if (!current.trace) hud?.remove();
 }
@@ -106,6 +109,7 @@ const ROWS: Row[] = [
   { group: 'Outline card' },
   { key: 'peek', kind: 'choice', label: 'Choosing a section or length', hint: 'Hold to look: the page shows what is under your finger and the voice follows when you let go. Look freely: only the page moves; “Read from here” moves the voice. No look: the page stays put until you let go.', options: [['hold', 'hold to look'], ['look', 'look freely'], ['off', 'no look']] },
   { key: 'peekPause', kind: 'toggle', label: 'Voice waits while the card is pressed' },
+  { key: 'progress', kind: 'choice', label: 'Progress on the ticks', hint: 'A dark line that travels down the ticks with the voice, or the ticks it has passed turn dark.', options: [['line', 'moving line'], ['ticks', 'dark ticks']] },
   { key: 'shrink', kind: 'toggle', label: 'Card thins while pressed', hint: 'Narrow screens only.' },
   { key: 'preload', kind: 'toggle', label: 'Write every length on opening', hint: 'All the shorter versions and their outlines are ready before you ask. Costs a few Claude calls per new article.' },
   { group: 'Holding' },
