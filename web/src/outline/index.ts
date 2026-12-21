@@ -161,8 +161,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   }
   /**
    * Put the raised pill behind the length being looked at: the one under the finger during a press, otherwise the one
-   * on the page. It slides there, except the first time it has somewhere to be. When that is not the length the voice
-   * is reading, a ghost of the pill stays behind on the voice's length.
+   * on the page. It slides there, except the first time it has somewhere to be.
    */
   function placePill(): void {
     const pressed = drag?.live && active?.kind === 'level' ? (bar.children[active.i] as HTMLElement | undefined) : undefined;
@@ -172,13 +171,6 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     bar.style.setProperty('--pill-y', `${b.offsetTop}px`);
     bar.style.setProperty('--pill-w', `${b.offsetWidth}px`);
     bar.style.setProperty('--pill-h', `${b.offsetHeight}px`);
-    const v = bar.querySelector<HTMLElement>('button.is-voice');
-    const ghost = !!v && v !== b;
-    if (ghost) {
-      bar.style.setProperty('--ghost-x', `${v.offsetLeft}px`);
-      bar.style.setProperty('--ghost-w', `${v.offsetWidth}px`);
-    }
-    bar.classList.toggle('has-ghost', ghost);
     if (!bar.classList.contains('is-placed')) requestAnimationFrame(() => bar.classList.add('is-placed'));
   }
   const pillWatch = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(placePill) : null;
