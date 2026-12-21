@@ -352,15 +352,54 @@ function open(full: ReaderDocument) {
     if (media) media.playbackState = on ? 'playing' : 'paused';
     void keepAwake(on);
   });
+  /** To the start of this outline section (or the one before, if we are at its start), or of the next. */
+  function section(dir: 1 | -1): void {
+    const { doc, words } = levels[voiceLvl];
+    const first = new Map<string, number>();
+    for (const w of words) if (!first.has(w.blockId)) first.set(w.blockId, w.index);
+    // The full text's sections are the outline's; a shorter level's are its own headings.
+    const ids = voiceLvl === 0 ? outline.map((e) => e.blockId) : doc.blocks.filter((b) => b.kind === 'heading' && b.id.endsWith('-h')).map((b) => b.id);
+    const starts = [...new Set(ids.map((id) => first.get(id)).filter((w): w is number => w != null))].sort((a, b) => a - b);
+    if (!starts.length) return;
+    const at = player.getState().wordIndex;
+    let to: number | undefined;
+    if (dir === 1) to = starts.find((w) => w > at);
+    else { const before = starts.filter((w) => w <= at); to = before.length && at - before[before.length - 1] < 3 ? before[before.length - 2] ?? 0 : before[before.length - 1] ?? 0; }
+    if (to == null) return;
+    if (pageLvl !== voiceLvl) { showPage(voiceLvl); mark(); }
+    player.seekToWord(to);
+  }
+
+  // j / k: next / previous sentence.   J / K: next / previous outline section.
+  // h / l: slower / faster.            H / L: fuller / shorter level.
+  // Holding any of them down stops the voice until the key comes up, so it does not talk over the stepping.
+  const KEYS: Record<string, [plain: () => void, shifted: () => void, repeats: boolean]> = {
+    KeyJ: [() => sentence(1), () => section(1), true],
+    KeyK: [() => sentence(-1), () => section(-1), true],
+    KeyH: [() => nudgeRate(-0.25), () => go(-1), false],
+    KeyL: [() => nudgeRate(0.25), () => go(1), false],
+  };
+  let heldKey = '', heldResume = false;
+  const letGo = () => { if (!heldKey) return; heldKey = ''; if (heldResume) { heldResume = false; player.play(); } };
+  window.addEventListener('keyup', (e) => { if (e.code === heldKey) letGo(); });
+  window.addEventListener('blur', letGo);
   window.addEventListener('keydown', (e) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || (e.target as Element | null)?.closest?.('input, textarea, [contenteditable]')) return;
+    const key = KEYS[e.code];
+    if (key) {
+      const [plain, shifted, repeats] = key;
+      if (e.repeat) {
+        if (heldKey !== e.code) { heldKey = e.code; if (going()) { heldResume = true; player.pause(); } }
+        if (!repeats && e.shiftKey) return; // a held H / L changes the level once, not once per repeat
+      }
+      (e.shiftKey ? shifted : plain)();
+      return;
+    }
     if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1);
-    else if ((e.key === 'k' || (e.key === ' ' && !(e.target as Element | null)?.closest?.('button, a, select, summary'))) && !e.repeat) { // space on a focused button presses the button
+    else if (e.key === ' ' && !e.repeat && !(e.target as Element | null)?.closest?.('button, a, select, summary')) { // space on a focused button presses the button
       e.preventDefault(); // space would otherwise page down
       toggle();
     }
-    else if (e.key === 'j') sentence(-1);
-    else if (e.key === 'l') sentence(1);
     else if (e.key === '-' || e.key === '[') nudgeRate(-0.25);
     else if (e.key === '=' || e.key === '+' || e.key === ']') nudgeRate(0.25);
     else if (e.key === 'v') goBack.click(); // back to where the voice is
