@@ -47,8 +47,8 @@
    themselves say nothing about the voice then. Lab "ticks": no extra line; the ticks the voice has passed are dark. */
 .ol-ticks { position: relative; }
 .ol-mark {
-  position: absolute; right: 8px; top: -0.5px; width: 18px; height: 2.5px; border-radius: 1.5px;
-  background: var(--rd-text); pointer-events: none; /* longer and heavier than a tick, so it is not taken for one */
+  position: absolute; right: 8px; top: -0.75px; width: 24px; height: 3px; border-radius: 1.5px;
+  background: var(--rd-marker-edge); pointer-events: none; /* longer, heavier and in the lit word's colour: not to be taken for a tick */
   transition: transform 0.4s linear;
 }
 .lab-prog-ticks .ol-mark { display: none; }
@@ -133,7 +133,7 @@
 @media (max-width: 720px) {
   .ol { padding-right: calc(var(--rd-safe-r) + 2px); }
   .ol-ticks { width: 17px; padding: 6px 4px; }
-  .ol-mark { right: 4px; width: 13px; }
+  .ol-mark { right: 4px; width: 15px; }
   .ol-ticks > i { width: 9px; flex-basis: 11px; }
   .ol-ticks > i.l2::before { width: 7px; }
   .ol-ticks > i.l3::before { width: 5px; }
