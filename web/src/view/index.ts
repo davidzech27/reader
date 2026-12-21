@@ -262,6 +262,7 @@ export const renderReader: RenderReader = (doc, words, mount) => {
         Object.assign(document.createElement('span'), { textContent: near(index + 1, index + 4) }),
       );
     }
+    if (heldChip) heldChip.hidden = x == null || y == null;
     if (heldChip && x != null && y != null) {
       const r = root.getBoundingClientRect();
       const half = heldChip.offsetWidth / 2 + 8;

@@ -148,7 +148,8 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
     if (!seek) return;
     const w = view.wordAtPoint(seek.x, seek.y);
     if (w != null) seek.word = w;
-    if (seek.word != null) view.holdWord?.(seek.word, seek.x, seek.y);
+    // The chip is for a finger, which covers the word it is on. A mouse pointer does not.
+    if (seek.word != null) { if (mouseDown) view.holdWord?.(seek.word); else view.holdWord?.(seek.word, seek.x, seek.y); }
   }
 
   /** Near the top or bottom edge the page scrolls under the finger, faster the nearer the edge. */

@@ -300,6 +300,7 @@
   font: 400 0.9rem/1.2 var(--rd-font-body); white-space: nowrap; overflow: hidden;
   box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.3); pointer-events: none;
 }
+.rd-held-chip[hidden] { display: none; }
 .rd-held-chip b { font-weight: 600; color: var(--rd-text); }
 .rd-held-chip span:empty { display: none; }
 .w.is-cur { color: var(--rd-text); }
