@@ -143,13 +143,8 @@
 }
 .ol-levels > button:hover { color: var(--rd-text); }
 .ol-levels > button { position: relative; }
-/* Marked the way the titles are. is-voice: the level being read — dark, with a dark line, like the title of the
-   section being read. is-at: the level on the page — raised, like the title under the pointer. They part only in a peek. */
+/* is-voice: the level being read — dark text. is-at: the level on the page — the raised pill. They part only in a peek. */
 .ol-levels > button.is-voice { color: var(--rd-text); }
-.ol-levels > button.is-voice::after {
-  content: ""; position: absolute; left: 50%; bottom: 2px; width: 12px; height: 1.5px; margin-left: -6px;
-  background: var(--rd-text);
-}
 /* The raised pill behind the length on the page: one piece that slides from button to button. */
 .ol-levels::before {
   content: ""; position: absolute; left: 0; top: var(--pill-y, 0); width: var(--pill-w, 0); height: var(--pill-h, 0);
@@ -158,7 +153,6 @@
 }
 .ol-levels.is-placed::before { transition: transform 0.22s cubic-bezier(0.3, 0.7, 0.3, 1), width 0.22s cubic-bezier(0.3, 0.7, 0.3, 1); }
 @media (prefers-reduced-motion: reduce) { .ol-levels.is-placed::before { transition: none; } }
-.ol-levels > button.is-at { color: var(--rd-text); }
 .ol-levels > button.is-active { color: var(--rd-text); }
 .ol-levels > button.is-busy { animation: ol-pulse 0.8s ease-in-out infinite alternate; color: var(--rd-text); }
 .ol-levels > button:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: -2px; }
