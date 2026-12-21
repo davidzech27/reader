@@ -153,7 +153,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     const about = s.captions?.[active?.kind === 'level' && active.i < s.labels.length ? active.i : s.at] ?? [];
     if (cap.dataset.text !== about.join('|')) {
       cap.dataset.text = about.join('|');
-      cap.replaceChildren(...about.map((t, i) => Object.assign(document.createElement(i === 0 ? 'b' : 'span'), { textContent: t })));
+      cap.replaceChildren(...about.map((t) => Object.assign(document.createElement('span'), { textContent: t })));
     }
     placePill();
     // A level the finger is waiting on has arrived: show it.
