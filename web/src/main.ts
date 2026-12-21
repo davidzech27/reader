@@ -292,18 +292,78 @@ function open(full: ReaderDocument) {
   speak(0, 0, 0, false);
   showPage(0, true);
   trackReading(full, fullWords, asFull, { get scroller() { return view.scroller; }, get article() { return view.article; } });
-  mount.addEventListener(TOGGLE_EVENT, () => {
-    const st = player.getState().status;
-    if (st === 'playing' || st === 'loading') player.pause(); else player.play();
+  const going = () => { const st = player.getState().status; return st === 'playing' || st === 'loading'; };
+  const toggle = () => { if (going()) player.pause(); else player.play(); };
+  mount.addEventListener(TOGGLE_EVENT, toggle);
+
+  /** To the start of this sentence (or the one before, if we are at its start), or of the next. */
+  function sentence(dir: 1 | -1): void {
+    const { words } = levels[voiceLvl];
+    const at = player.getState().wordIndex;
+    const starts = (i: number) => i === 0 || words[i].blockId !== words[i - 1].blockId || /[.!?…]["”’')\]]*$/.test(words[i - 1].text);
+    let i = at;
+    if (dir === 1) { do i++; while (i < words.length && !starts(i)); if (i >= words.length) return; }
+    else { while (i > 0 && !starts(i)) i--; if (at - i < 3) { i--; while (i > 0 && !starts(i)) i--; } i = Math.max(0, i); }
+    if (pageLvl !== voiceLvl) { showPage(voiceLvl); mark(); }
+    player.seekToWord(i);
+  }
+
+  let rateHud = 0;
+  function nudgeRate(by: number): void {
+    const r = Math.min(4, Math.max(0.5, Math.round((player.getState().rate + by) * 4) / 4));
+    player.setRate(r);
+    view.setRatePreview(r); // the same readout the hold gesture shows
+    clearTimeout(rateHud);
+    rateHud = window.setTimeout(() => view.setRatePreview(null), 900);
+  }
+
+  // Headphone buttons, the lock screen and the system's media panel.
+  const media = navigator.mediaSession as MediaSession | undefined;
+  if (media) {
+    try { media.metadata = new MediaMetadata({ title: full.title, artist: full.byline || full.siteName || new URL(full.url).hostname, album: 'Reader' }); } catch { /* optional */ }
+    const handle = (action: MediaSessionAction, fn: () => void) => { try { media.setActionHandler(action, fn); } catch { /* not offered by this browser */ } };
+    handle('play', () => player.play());
+    handle('pause', () => player.pause());
+    handle('previoustrack', () => sentence(-1));
+    handle('nexttrack', () => sentence(1));
+    handle('seekbackward', () => sentence(-1));
+    handle('seekforward', () => sentence(1));
+  }
+  // The screen stays on while it is reading aloud.
+  let lock: { release(): Promise<void> } | null = null, wantLock = false;
+  async function keepAwake(on: boolean): Promise<void> {
+    wantLock = on;
+    if (!on) { const l = lock; lock = null; await l?.release().catch(() => {}); return; }
+    if (lock || document.visibilityState !== 'visible') return;
+    try {
+      const l = await (navigator as any).wakeLock?.request('screen');
+      if (!l) return;
+      if (!wantLock) { void l.release(); return; }
+      lock = l;
+      l.addEventListener('release', () => { if (lock === l) lock = null; });
+    } catch { /* refused (low battery, not allowed): nothing to do */ }
+  }
+  document.addEventListener('visibilitychange', () => { if (wantLock && document.visibilityState === 'visible') void keepAwake(true); });
+  let wasGoing = false;
+  watchers.add((s) => {
+    const on = s.status === 'playing' || s.status === 'loading';
+    if (on === wasGoing) return;
+    wasGoing = on;
+    if (media) media.playbackState = on ? 'playing' : 'paused';
+    void keepAwake(on);
   });
   window.addEventListener('keydown', (e) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || (e.target as Element | null)?.closest?.('input, textarea, [contenteditable]')) return;
     if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1);
-    else if ((e.key === ' ' || e.key === 'k') && !e.repeat && !(e.target as Element | null)?.closest?.('button, a, select, summary')) {
+    else if ((e.key === 'k' || (e.key === ' ' && !(e.target as Element | null)?.closest?.('button, a, select, summary'))) && !e.repeat) { // space on a focused button presses the button
       e.preventDefault(); // space would otherwise page down
-      const st = player.getState().status;
-      if (st === 'playing' || st === 'loading') player.pause(); else player.play();
+      toggle();
     }
+    else if (e.key === 'j') sentence(-1);
+    else if (e.key === 'l') sentence(1);
+    else if (e.key === '-' || e.key === '[') nudgeRate(-0.25);
+    else if (e.key === '=' || e.key === '+' || e.key === ']') nudgeRate(0.25);
+    else if (e.key === 'v') goBack.click(); // back to where the voice is
   });
 }
 
@@ -313,6 +373,7 @@ const entry = renderEntry(mount, {
   initialUrl: url || undefined,
   autofocus: !url,
   onSubmit: (u) => location.assign(linkFor(u, params)),
+  onRemove: (u) => fetch('/api/history?url=' + encodeURIComponent(u), { method: 'DELETE' }).then((r) => r.ok, () => false),
 });
 if (!url) {
   // The front page lists what was read before, newest first.

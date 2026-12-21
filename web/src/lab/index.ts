@@ -180,12 +180,15 @@ export function attachLab(root: HTMLElement): () => void {
   };
   // touchstart comes after pointerdown for the same finger, so the panel is already hidden by then: remember the press.
   const outsideTouch = (e: Event) => { if (swallow) e.stopPropagation(); };
+  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !panel.hidden) { show(false); btn.focus(); } };
+  document.addEventListener('keydown', onKey);
   document.addEventListener('pointerdown', outside, true);
   document.addEventListener('touchstart', outsideTouch, true);
   document.addEventListener('click', outside, true);
   root.appendChild(el);
   return () => {
     off();
+    document.removeEventListener('keydown', onKey);
     document.removeEventListener('pointerdown', outside, true);
     document.removeEventListener('touchstart', outsideTouch, true);
     document.removeEventListener('click', outside, true);

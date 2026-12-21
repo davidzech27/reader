@@ -501,3 +501,11 @@
 .rd-card-scrub,
 .rd-speed-sub, .rd-gauge { display: none !important; }
 .rd-dock { background: none !important; border: 0 !important; box-shadow: none !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; padding: 0 !important; }
+
+/* Narrow screens: the text fades out behind the play button instead of running under it. */
+@media (max-width: 720px) {
+  .rd-root > .rd-scroller::after {
+    content: ""; position: sticky; display: block; bottom: 0; height: calc(var(--rd-safe-b) + 84px); margin-top: calc(-1 * (var(--rd-safe-b) + 84px));
+    background: linear-gradient(to bottom, transparent, var(--rd-bg) 62%); pointer-events: none;
+  }
+}

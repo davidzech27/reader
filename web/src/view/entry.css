@@ -30,7 +30,12 @@
 
 /* Reading history: title, then site · progress · when, with a hairline showing how far in. */
 .rd-entry-history { list-style: none; margin: 1.5rem 0 0; padding: 0; }
-.rd-entry-item { display: block; position: relative; padding: 0.7rem 0 0.8rem; color: inherit; text-decoration: none; }
+.rd-entry-history > li { position: relative; }
+.rd-entry-item { display: block; position: relative; padding: 0.7rem 2.4rem 0.8rem 0; color: inherit; text-decoration: none; }
+.rd-entry-remove { appearance: none; position: absolute; right: -0.5rem; top: 50%; transform: translateY(-50%); width: 2.4rem; height: 2.4rem; margin: 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--rd-muted); font: 400 1.25rem/1 var(--rd-font-ui); cursor: pointer; opacity: 0.55; }
+.rd-entry-remove:hover, .rd-entry-remove:focus-visible { opacity: 1; color: var(--rd-text); }
+.rd-entry-remove:focus-visible { outline: 2px solid currentColor; outline-offset: -6px; }
+.rd-entry-remove[disabled] { opacity: 0.25; }
 .rd-entry-item-title { display: block; font: 400 1.0625rem/1.35 var(--rd-font-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rd-entry-item-meta { display: block; margin-top: 0.15rem; font-size: 0.8125rem; line-height: 1.4; color: var(--rd-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rd-entry-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--rd-hairline); }

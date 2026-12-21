@@ -18,7 +18,11 @@ export interface PlayerOptions {
   audio?: HTMLAudioElement;
 }
 
-interface Segment { text: string; firstWord: number; wordCount: number }
+/** spoken: which of the segment's words are sent to the voice (absent = all of them). */
+interface Segment { text: string; firstWord: number; wordCount: number; spoken?: boolean[] }
+
+/** A footnote mark standing on its own ("[3]"), which a listener cannot follow and should not have to hear. */
+const NOTE_MARK = /^\[\d{1,3}\][.,;:]?$/;
 interface Clip { url: string; startsMs: number[]; durationMs: number }
 
 // 0.1s of silence: played inside the first user gesture so iOS lets later programmatic play() calls through.
@@ -50,7 +54,14 @@ export function createPlayer(doc: ReaderDocument, words: Word[], opts: PlayerOpt
   let start = 0; // first word of the segment being built
   const close = (endWord: number) => {
     const first = words[start], last = words[endWord];
-    const si = segments.push({ text: blockText.get(first.blockIndex)!.slice(first.start, last.end), firstWord: start, wordCount: endWord - start + 1 }) - 1;
+    const seg: Segment = { text: blockText.get(first.blockIndex)!.slice(first.start, last.end), firstWord: start, wordCount: endWord - start + 1 };
+    // Marks inside a paragraph are left out of what is spoken. One that opens a block is the note's own number: it stays.
+    const spoken = words.slice(start, endWord + 1).map((w) => w.indexInBlock === 0 || !NOTE_MARK.test(w.text));
+    if (spoken.includes(false) && spoken.includes(true)) {
+      seg.spoken = spoken;
+      seg.text = words.slice(start, endWord + 1).filter((_, i) => spoken[i]).map((w) => w.text).join(' ');
+    }
+    const si = segments.push(seg) - 1;
     for (let i = start; i <= endWord; i++) segOf[i] = si;
     start = endWord + 1;
   };
@@ -61,7 +72,8 @@ export function createPlayer(doc: ReaderDocument, words: Word[], opts: PlayerOpt
     const chars = w.end - words[start].start;
     const lastOfBlock = !next || next.blockIndex !== w.blockIndex;
     const sentenceEnd = /[.!?…]["”’')\]]*$/.test(w.text);
-    if (lastOfBlock || (sentenceEnd && chars >= MIN_CHARS) || chars >= MAX_CHARS) close(i);
+    const markNext = !lastOfBlock && NOTE_MARK.test(next!.text); // a mark belongs with the sentence it follows
+    if (lastOfBlock || ((sentenceEnd && chars >= MIN_CHARS || chars >= MAX_CHARS) && !markNext)) close(i);
   }
   const segOfWord = (i: number) => segOf[i];
 
@@ -98,7 +110,13 @@ export function createPlayer(doc: ReaderDocument, words: Word[], opts: PlayerOpt
       const entry = { ctl, done: false, promise: null as unknown as Promise<Clip> };
       const promise = entry.promise = fetchSpeech({ text: segments[si].text, voice: opts.voice, lang: doc.lang }, ctl.signal).then((res) => {
         entry.done = true;
-        return { url: toBlobUrl(res), startsMs: res.timings.map((t) => t.startMs), durationMs: res.durationMs };
+        const got = res.timings.map((t) => t.startMs), spoken = segments[si].spoken;
+        if (!spoken) return { url: toBlobUrl(res), startsMs: got, durationMs: res.durationMs };
+        // An unspoken word takes the moment of the next spoken one, so the highlight passes over it without stopping.
+        const startsMs: number[] = new Array(spoken.length);
+        let k = got.length;
+        for (let i = spoken.length - 1, next = res.durationMs; i >= 0; i--) { if (spoken[i]) next = got[--k] ?? next; startsMs[i] = next; }
+        return { url: toBlobUrl(res), startsMs, durationMs: res.durationMs };
       });
       e = entry;
       promise.catch(() => { if (clips.get(si) === entry) clips.delete(si); }); // allow retry
