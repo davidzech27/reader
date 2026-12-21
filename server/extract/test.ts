@@ -421,6 +421,23 @@ async function e2e(): Promise<void> {
     res.on('close', () => { if (!res.writableEnded) seen.push(`DROPPED ${url.pathname}`); });
     if (archiveRoutes(req.url ?? '/', url, res, origin)) return;
     if (url.pathname.startsWith('/held/')) url.pathname = url.pathname.slice(5);
+    const page = (body: string) => void res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>Frame</title></head>${body}</html>`);
+    // /check/<page>: a bot check stands in front of the page until the browser carries the cookie its button sets.
+    if (url.pathname.startsWith('/check/')) {
+      if (!/(^|; )person=1/.test(req.headers.cookie ?? '')) {
+        return void res.writeHead(403, { 'content-type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>Just a moment...</title></head><body style="margin:0"><h1>Verify you are human</h1>
+<button style="position:fixed;left:0;top:100px;width:100%;height:200px" onclick="document.cookie='person=1; path=/'; location.reload()">I am a person</button></body></html>`);
+      }
+      url.pathname = url.pathname.slice(6);
+    }
+    // /framed/*: pages with no text of their own, around a frame that has the article.
+    const full = 'style="border:0;position:fixed;left:0;top:0;width:100vw;height:100vh"';
+    if (url.pathname === '/framed/same') return page(`<body style="margin:0"><iframe src="/themed.html" ${full}></iframe></body>`);
+    if (url.pathname === '/framed/cross') return page(`<body style="margin:0"><iframe sandbox="allow-scripts" src="${origin.replace('127.0.0.1', 'localhost')}/themed.html" ${full}></iframe></body>`);
+    if (url.pathname === '/framed/nested') return page(`<body style="margin:0"><iframe src="/framed/same" ${full}></iframe></body>`);
+    if (url.pathname === '/framed/set') return page(`<frameset cols="20%,80%"><frame src="/framed/menu"><frame src="/themed.html"></frameset>`);
+    if (url.pathname === '/framed/menu') return page(`<body><a href="/themed.html">Night Watch</a></body>`);
+    if (url.pathname === '/framed/small') return page(`<body style="margin:0"><p>Nothing here.</p><iframe src="/themed.html" style="border:0;width:300px;height:200px"></iframe></body>`);
     if (url.pathname === '/to-metadata') return void res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data/' }).end();
     if (url.pathname === '/to-article') return void res.writeHead(301, { location: '/article.html' }).end();
     if (url.pathname === '/referer.png') {
@@ -617,6 +634,82 @@ async function e2e(): Promise<void> {
       eq('gone and never archived -> the original error', await errCode(await api('/api/extract', `${origin}/gone/never.html`)), [502, 'upstream_error']);
       const lookups = seen.filter((x) => /wayback|newest|cdx/.test(x)).length;
       eq('…and the archives are not asked again for a while', [await errCode(await api('/api/extract', `${origin}/gone/never.html`)), seen.filter((x) => /wayback|newest|cdx/.test(x)).length], [[502, 'upstream_error'], lookups]);
+    }
+
+    console.log('e2e: a page that is only a wrapper is read from its frame');
+    {
+      const liveOf = (path: string) => app.request(`/api/extract?live=1&url=${encodeURIComponent(`${origin}${path}`)}`);
+      const live = (await (await liveOf('/themed.html')).json()) as ReaderDocument;
+      const strip = (t: any) => ({ ...t, fontFaces: t.fontFaces.map((f: any) => ({ ...f, src: '' })) });
+      for (const [label, path, frameOrigin] of [
+        ['a frame filling the page', '/framed/same', origin], ['a sandboxed frame from another origin', '/framed/cross', origin.replace('127.0.0.1', 'localhost')],
+        ['a frame inside a frame', '/framed/nested', origin], ['an old frameset: the wide frame, not the menu', '/framed/set', origin],
+      ] as const) {
+        const r = await liveOf(path);
+        const doc = (await r.json()) as ReaderDocument;
+        eq(`${label}: 200 / browser / the site's own look`, [r.status, r.headers.get('x-reader-source'), r.headers.get('x-reader-theme') !== 'fallback'], [200, 'browser', true]);
+        eq(`${label}: the frame's article, under the address that was asked for`, [doc.url, doc.title, doc.blocks?.map(text)], [`${origin}${path}`, live.title, live.blocks.map(text)]);
+        eq(`${label}: links resolve against the frame`, (doc.blocks?.[0] as any)?.inlines.filter((i: any) => i.href).map((i: any) => i.href), [`${frameOrigin}/a`, `${frameOrigin}/b`]);
+        eq(`${label}: the look is measured inside the frame`, doc.theme && strip(doc.theme), strip(live.theme));
+      }
+      eq('a small frame on an empty page is an embed, not the article', await errCode(await liveOf('/framed/small')), [422, 'not_article']);
+    }
+
+    console.log('e2e: a bot check waits for a person, and is passed through the reader');
+    {
+      const { tapPoint } = await import('../../web/src/check/tap.ts');
+      const page = `${origin}/check/article.html`;
+      const pending = async () => ((await (await app.request('/api/checks')).json()) as { checks: { id: string; host: string; width: number; height: number }[] }).checks;
+      const until = async <T>(get: () => Promise<T | undefined | false>) => { for (let i = 0; i < 100; i++) { const v = await get(); if (v) return v; await new Promise((r) => setTimeout(r, 100)); } return undefined; };
+      eq('no check is waiting to begin with', await pending(), []);
+      const loading = app.request(`/api/extract?live=1&url=${encodeURIComponent(page)}`);
+      const c = await until(async () => (await pending())[0]);
+      eq('the check is offered, with the site that asks', c && [c.host, c.width, c.height], [new URL(origin).host, 420, 640]);
+      const pic = await app.request(`/api/checks/${c!.id}/picture`);
+      const jpeg = new Uint8Array(await pic.arrayBuffer());
+      eq('a picture of the checked tab (JPEG)', [pic.status, pic.headers.get('content-type'), jpeg[0], jpeg[1], jpeg.length > 2000], [200, 'image/jpeg', 0xff, 0xd8, true]);
+      const post = (id: string, input: unknown) => app.request(`/api/checks/${id}/input`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
+      eq('input that is not a tap, text or a key is refused', [(await post(c!.id, { type: 'eval', code: '1' })).status, (await post(c!.id, 'x')).status], [404, 400]);
+      // The person taps the middle of the button, on a picture drawn at half size.
+      const tap = tapPoint(c!, { left: 20, top: 50, width: 210, height: 320 }, 20 + 105, 50 + 100);
+      eq('the tap is played in the tab', (await post(c!.id, { type: 'tap', ...tap })).status, 204);
+      const r = await loading;
+      eq('once the person is through, the article loads', [r.status, r.headers.get('x-reader-source'), ((await r.json()) as ReaderDocument).title], [200, 'browser', "The Keeper's Journal"]);
+      eq('and the check is over', [await pending(), (await app.request(`/api/checks/${c!.id}/picture`)).status, (await post(c!.id, { type: 'tap', x: 1, y: 1 })).status], [[], 404, 404]);
+      const again = await app.request(`/api/extract?live=1&fresh=1&url=${encodeURIComponent(page)}`);
+      eq('the browser remembers: the same site does not ask again', [again.status, await pending()], [200, []]);
+      await again.body?.cancel();
+    }
+
+    console.log('e2e: the browser can only reach the network through the guard');
+    {
+      const { startGuard } = await import('./guard.ts');
+      const { connect } = await import('node:net');
+      const guard = await startGuard();
+      const ask = (head: string) => new Promise<string>((resolve) => {
+        let got = '';
+        const s = connect(guard.port, '127.0.0.1', () => s.write(head));
+        s.on('data', (d) => { got += d.toString('latin1'); if (/\r\n\r\n/.test(got)) s.destroy(); });
+        s.on('close', () => resolve(got.split('\r\n')[0] || 'dropped'));
+        s.on('error', () => {});
+        setTimeout(() => s.destroy(), 5000);
+      });
+      const port = new URL(origin).port;
+      eq('private and metadata addresses are dropped, whatever the browser was doing', [
+        await ask('CONNECT 169.254.169.254:443 HTTP/1.1\r\nHost: 169.254.169.254:443\r\n\r\n'),
+        await ask('CONNECT 10.0.0.5:443 HTTP/1.1\r\nHost: 10.0.0.5:443\r\n\r\n'),
+        await ask('GET http://192.168.1.1/ HTTP/1.1\r\nHost: 192.168.1.1\r\n\r\n'),
+        await ask('GET http://intranet/ HTTP/1.1\r\nHost: intranet\r\n\r\n'),
+        await ask('CONNECT example.com:22 HTTP/1.1\r\nHost: example.com:22\r\n\r\n'),
+      ], ['dropped', 'dropped', 'dropped', 'dropped', 'dropped']);
+      eq('an allowed address goes through (loopback, with ALLOW_LOCAL)', [
+        await ask(`GET ${origin}/article.html HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`),
+        await ask(`CONNECT 127.0.0.1:${port} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`),
+      ], ['HTTP/1.1 200 OK', 'HTTP/1.1 200 Connection Established']);
+      delete process.env.ALLOW_LOCAL;
+      eq('and loopback is dropped without it', await ask(`GET ${origin}/article.html HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`), 'dropped');
+      process.env.ALLOW_LOCAL = '1';
+      await guard.close();
     }
 
     console.log('e2e: not an article');

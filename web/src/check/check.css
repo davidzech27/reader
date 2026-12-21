@@ -1,0 +1,29 @@
+/* A bot check from the site being loaded, shown over the entry screen for the person to pass. */
+.rd-check {
+  position: fixed; inset: 0; z-index: 20;
+  display: flex; flex-direction: column; align-items: center;
+  padding: calc(env(safe-area-inset-top, 0px) + 1.25rem) 1rem calc(env(safe-area-inset-bottom, 0px) + 1rem);
+  overflow-y: auto;
+  background: var(--rd-bg); color: var(--rd-text);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Inter, "Helvetica Neue", sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+.rd-check *, .rd-check *::before, .rd-check *::after { box-sizing: border-box; }
+.rd-check-title { margin: 0; font: 600 1.0625rem/1.3 inherit; font-family: inherit; text-align: center; }
+.rd-check-note { margin: 0.35rem 0 0.9rem; max-width: 26rem; font-size: 0.875rem; line-height: 1.4; color: var(--rd-muted); text-align: center; }
+/* The tab itself: its own colours, whatever the reader's are. */
+.rd-check-tab {
+  display: block; width: 100%; height: auto;
+  background: #fff; border: 1px solid var(--rd-hairline); border-radius: 6px;
+  cursor: pointer; touch-action: manipulation;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+.rd-check-tab.is-sending { opacity: 0.6; }
+.rd-check-type {
+  display: block; width: 100%; margin-top: 0.75rem;
+  padding: 0.6rem 0; border: 0; border-bottom: 1px solid var(--rd-muted); border-radius: 0;
+  background: transparent; color: inherit; font: 400 1.0625rem/1.4 inherit; font-family: inherit; /* >=16px: no iOS zoom on focus */
+  outline: none;
+}
+.rd-check-type:focus { border-bottom-color: var(--rd-text); }
+.rd-check-type::placeholder { color: var(--rd-muted); opacity: 1; }

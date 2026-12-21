@@ -17,6 +17,7 @@
  * READER_PROFILE moves the profile.
  */
 import { randomUUID } from 'node:crypto';
+import type { CheckInput, PendingCheck } from '../../shared/contracts.ts';
 import path from 'node:path';
 import { startGuard } from './guard.ts';
 import type { Guard } from './guard.ts';
@@ -128,16 +129,22 @@ const release = () => { const next = waiters.shift(); if (next) next(); else act
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Wait until the text of a page (or frame) has stopped growing: client-rendered pages fill in after load. */
+/**
+ * Wait until the text of a page (or frame) has stopped growing: client-rendered pages fill in after load.
+ * A page with no text at all and one frame filling it is not going to grow any: that is not waited out.
+ */
 async function settle(frame: any, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  let lastLen = -1;
+  let lastLen = -1, wrapper = 0;
   while (Date.now() < deadline) {
-    const s = await frame.evaluate('({ ready: document.readyState, len: document.body ? document.body.innerText.length : 0 })').catch(() => null);
+    const s = await frame.evaluate(`({
+      ready: document.readyState, len: document.body ? document.body.innerText.trim().length : 0,
+      framed: [...document.querySelectorAll('iframe, frame')].some((f) => { const r = f.getBoundingClientRect(); return r.width * r.height >= innerWidth * innerHeight * 0.5; }),
+    })`).catch(() => null);
     if (s && s.ready === 'complete' && s.len > 0) {
       if (s.len === lastLen) return;
       lastLen = s.len;
-    }
+    } else if (s && s.ready === 'complete' && s.framed && ++wrapper >= 3) return;
     await sleep(250);
   }
 }
@@ -153,19 +160,6 @@ const CHALLENGE = `(() => {
   if (widget && text.length < 3000) return true;
   return text.length < 1500 && /security check|security verification|not a robot|are you (a )?human|one more step|verify you are human|unusual traffic/i.test(document.title + ' ' + text);
 })()`;
-
-export interface PendingCheck {
-  id: string;
-  /** The site asking. */
-  host: string;
-  /** Size of the pictures, and the space checkInput's coordinates are in. */
-  width: number;
-  height: number;
-}
-export type CheckInput =
-  | { type: 'tap'; x: number; y: number }
-  | { type: 'text'; text: string }
-  | { type: 'key'; key: 'Enter' | 'Backspace' | 'Tab' };
 
 const checks = new Map<string, { info: PendingCheck; page: any }>();
 

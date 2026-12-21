@@ -12,6 +12,7 @@ import { trackReading } from './history/index.ts';
 import { buildLevel, createLevelIndicator, fetchLevel, fetchShorter, fullLevel, sectionsFor, type Level } from './levels/index.ts';
 import { linkFor, readLocation } from './link.ts';
 import { attachLab, lab } from './lab/index.ts';
+import { watchChecks } from './check/index.ts';
 
 const VOICE: VoiceRef = { provider: 'cartesia', voiceId: '25d7abcb-4d6d-4aca-adce-8a1c85620c8b', model: 'sonic-3' }; // Jessica — the user's pick from the blind ranker
 const RATE_KEY = 'reader.rate';
@@ -316,7 +317,8 @@ if (!url) {
 }
 if (url) {
   entry.setLoading(true, url);
-  extract(url).then((doc) => {
+  const unwatch = watchChecks(mount); // a site's bot check, if one comes up, is shown here for the person to pass
+  extract(url).finally(unwatch).then((doc) => {
     if (params.has('fresh')) { params.delete('fresh'); history.replaceState(null, '', linkFor(url, params)); } // reloading should not fetch it yet again
     entry.destroy(); open(doc);
   }, (e) => { entry.setLoading(false); entry.setError((e as Error).message); });

@@ -14,7 +14,7 @@ import { cors } from 'hono/cors';
 import { pathToFileURL } from 'node:url';
 import type { ApiError } from '../shared/contracts.ts';
 import { proxyAsset } from './extract/asset.ts';
-import { closeBrowser, warmBrowser } from './extract/browser.ts';
+import { checkInput, checkPicture, closeBrowser, pendingChecks, warmBrowser } from './extract/browser.ts';
 import { ReaderError } from './extract/net.ts';
 import { extract } from './extract/pipeline.ts';
 import { history } from './history/index.ts';
@@ -91,6 +91,22 @@ app.get('/api/extract', rateLimit('extract', Number(process.env.EXTRACT_RPM ?? 3
   } catch (e) {
     return fail(c, e);
   }
+});
+
+/* ── bot checks, for a person to pass (see shared/contracts.ts) ── */
+app.get('/api/checks', (c) => {
+  c.header('cache-control', 'no-store');
+  return c.json({ checks: pendingChecks() });
+});
+app.get('/api/checks/:id/picture', async (c) => {
+  const jpeg = await checkPicture(c.req.param('id'));
+  if (!jpeg) return c.body(null, 404);
+  return c.body(jpeg as Uint8Array<ArrayBuffer>, 200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store' });
+});
+app.post('/api/checks/:id/input', async (c) => {
+  const input = await c.req.json().catch(() => null);
+  if (!input || typeof input !== 'object') return fail(c, new ReaderError('bad_url', 'Malformed input'));
+  return c.body(null, (await checkInput(c.req.param('id'), input)) ? 204 : 404);
 });
 
 app.on(['GET', 'HEAD'], '/api/asset', rateLimit('asset', Number(process.env.ASSET_RPM ?? 1200)), async (c) => {

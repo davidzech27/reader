@@ -1,5 +1,5 @@
 /**
- * Network safety layer shared by /api/extract, /api/asset and the headless browser:
+ * Network safety layer shared by /api/extract, /api/asset and the browser (through guard.ts):
  *   - URL validation (scheme, credentials, port allowlist)
  *   - SSRF guard (DNS resolution + private/loopback/link-local/metadata range rejection)
  *   - safeFetch(): fetch with manual redirect following that re-validates every hop

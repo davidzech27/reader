@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "NODE_ENV=development bun --watch app.ts",
     "start": "NODE_ENV=production bun app.ts",
-    "test": "bun test web/src/gestures/__tests__ web/src/link.test.ts web/src/levels/levels.test.ts server/levels/shorten.test.ts && bun server/extract/test.ts",
+    "test": "bun test web/src/gestures/__tests__ web/src/link.test.ts web/src/check/tap.test.ts web/src/levels/levels.test.ts server/levels/shorten.test.ts && bun server/extract/test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
