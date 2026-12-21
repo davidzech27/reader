@@ -159,14 +159,26 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     // A level the finger is waiting on has arrived: show it.
     if (drag?.live && active?.kind === 'level' && active.i < s.labels.length && s.at !== active.i) { drag.peeked = true; levels.peek(active.i); }
   }
-  /** Put the raised pill behind the length on the page. It slides there, except the first time it has somewhere to be. */
+  /**
+   * Put the raised pill behind the length being looked at: the one under the finger during a press, otherwise the one
+   * on the page. It slides there, except the first time it has somewhere to be. When that is not the length the voice
+   * is reading, a ghost of the pill stays behind on the voice's length.
+   */
   function placePill(): void {
-    const b = bar.querySelector<HTMLElement>('button.is-at');
+    const pressed = drag?.live && active?.kind === 'level' ? (bar.children[active.i] as HTMLElement | undefined) : undefined;
+    const b = pressed ?? bar.querySelector<HTMLElement>('button.is-at');
     if (!b || !b.offsetWidth) return; // not laid out (the card has never been shown)
     bar.style.setProperty('--pill-x', `${b.offsetLeft}px`);
     bar.style.setProperty('--pill-y', `${b.offsetTop}px`);
     bar.style.setProperty('--pill-w', `${b.offsetWidth}px`);
     bar.style.setProperty('--pill-h', `${b.offsetHeight}px`);
+    const v = bar.querySelector<HTMLElement>('button.is-voice');
+    const ghost = !!v && v !== b;
+    if (ghost) {
+      bar.style.setProperty('--ghost-x', `${v.offsetLeft}px`);
+      bar.style.setProperty('--ghost-w', `${v.offsetWidth}px`);
+    }
+    bar.classList.toggle('has-ghost', ghost);
     if (!bar.classList.contains('is-placed')) requestAnimationFrame(() => bar.classList.add('is-placed'));
   }
   const pillWatch = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(placePill) : null;
@@ -242,6 +254,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     if (same(t, active)) return;
     if (active?.kind === 'row' && items[active.i]) { items[active.i].tick.classList.remove('is-active'); items[active.i].row.classList.remove('is-active'); }
     active = t;
+    placePill(); // the pill goes with the finger at once, even to a length still being written
     nav.dataset.on = t?.kind ?? ''; // which half of the card the finger is on (the other steps aside on narrow screens)
     if (t?.kind === 'row') {
       const it = items[t.i];
