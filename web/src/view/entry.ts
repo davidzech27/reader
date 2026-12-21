@@ -11,6 +11,8 @@ export interface EntryExample { label: string; url: string; note?: string }
 export interface EntryOptions {
   /** Called with a normalized absolute http(s) URL. */
   onSubmit(url: string): void;
+  /** Forget an article in the history list (its place and its saved copy). Resolves to whether it went. */
+  onRemove?(url: string): Promise<boolean>;
   initialUrl?: string;
   /** Optional one-tap suggestions shown under the field. */
   examples?: EntryExample[];
@@ -87,10 +89,19 @@ export function renderEntry(mount: HTMLElement, opts: EntryOptions): EntryView {
       const progress = it.finished ? 'Finished' : pct > 0 ? `${pct}%` : 'Not started';
       const bar = h('span', { class: 'rd-entry-bar', 'aria-hidden': 'true' }, h('i'));
       (bar.firstElementChild as HTMLElement).style.width = `${it.finished ? 100 : pct}%`;
-      return h('li', null, h('a', { class: 'rd-entry-item', href: it.href },
+      const li = h('li', null, h('a', { class: 'rd-entry-item', href: it.href },
         h('span', { class: 'rd-entry-item-title' }, it.title || hostOf(it.url) || it.url),
         h('span', { class: 'rd-entry-item-meta' }, [hostOf(it.url), progress, ago(it.lastReadAt)].filter(Boolean).join(' · ')),
         bar));
+      if (opts.onRemove) {
+        const x = h('button', { type: 'button', class: 'rd-entry-remove', 'aria-label': `Remove “${it.title || it.url}” from the list`, title: 'Remove from the list' }, '×');
+        x.addEventListener('click', () => {
+          x.setAttribute('disabled', '');
+          opts.onRemove!(it.url).then((ok) => { if (ok) li.remove(); else x.removeAttribute('disabled'); });
+        });
+        li.appendChild(x);
+      }
+      return li;
     }));
   }
   function submit(): void {

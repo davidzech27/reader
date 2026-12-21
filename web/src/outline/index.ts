@@ -366,6 +366,24 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     if (b && e.detail === 0) levels?.pick(Number(b.dataset.level));
   };
 
+  // Keyboard: O opens the card on the section being read; up / down walk the titles; Escape closes it.
+  const onKey = (e: KeyboardEvent) => {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+    const inField = !!(e.target as Element | null)?.closest?.('input, textarea, select, [contenteditable]');
+    if (e.key === 'Escape' && open) { sticky = false; setOpen(false); if (nav.contains(document.activeElement)) (document.activeElement as HTMLElement).blur(); return; }
+    if (e.key === 'o' && !inField) {
+      sticky = !open; setOpen(sticky);
+      if (sticky) setTimeout(() => (items[Math.max(0, now)]?.row ?? bar.querySelector<HTMLElement>('button'))?.focus(), 60); // once it is visible
+      else (document.activeElement as HTMLElement | null)?.blur?.();
+      return;
+    }
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && open && nav.contains(document.activeElement)) {
+      const i = items.findIndex((it) => it.row === document.activeElement);
+      const next = items[e.key === 'ArrowDown' ? Math.min(items.length - 1, i + 1) : Math.max(0, i < 0 ? 0 : i - 1)];
+      if (next) { e.preventDefault(); next.row.focus(); }
+    }
+  };
+  document.addEventListener('keydown', onKey);
   nav.addEventListener('pointerdown', onDown);
   nav.addEventListener('pointermove', onMove);
   nav.addEventListener('pointerup', onUp);
@@ -388,6 +406,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       offLevels();
       finish(false);
       document.removeEventListener('pointerdown', onOutside, true);
+      document.removeEventListener('keydown', onKey);
       nav.remove();
     },
   };
