@@ -14,18 +14,19 @@
  *
  * Setup: `bunx playwright install chromium` once. CHROMIUM_PATH points at another Chromium/Chrome binary.
  * READER_PROFILE moves the profile. READER_BROWSER chooses how the browser runs:
- *   (unset)   headless, started by Playwright
- *   window    the same with a real window
- *   own       an ordinary Chrome: the Chrome installed on this machine, started the way a person starts it (its own
- *             window, its own profile next to the other one), which the reader then attaches to and looks into.
- *             Nothing about it is altered, so sites treat it as the browser it is; and it is a browser the person
- *             can also use directly: a check can be passed in its window as well as through the reader.
+ *   own       (the default wherever there is a screen) an ordinary Chrome: the Chrome installed on this machine,
+ *             started the way a person starts it (its own window, its own profile next to the other one), which
+ *             the reader then attaches to and looks into. It is a browser the person can also use directly: a
+ *             check can be passed in its window as well as through the reader.
  *             READER_CHROME_ARGS adds launch arguments (space separated).
- *             READER_CHROME_UNMARKED=1: Chrome marks itself to pages as program-driven (navigator.webdriver)
- *             whenever something is attached to it, as the reader is. This starts it without that mark. It is the one
- *             thing about the browser that is then not as Chrome would have it, and it is for a reader one person
- *             uses at their own pace, with any check still passed by that person: sites use the mark to keep out
- *             bulk traffic, which this must never become.
+ *             Chrome marks itself to pages as program-driven (navigator.webdriver) whenever something is attached
+ *             to it, as the reader is, and sites that check for bots turn such a browser away before a person can
+ *             do anything. So it is started without that mark. That is the one thing about the browser that is not
+ *             as Chrome would have it, and it is for a reader one person uses at their own pace, with any check
+ *             still passed by that person: sites use the mark to keep out bulk traffic, which this must never
+ *             become. READER_CHROME_UNMARKED=0 leaves the mark on.
+ *   headless  (the default on a machine with no screen) no window, started by Playwright
+ *   window    the same with a real window
  */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -81,9 +82,15 @@ const VIEWPORT = { width: 1280, height: 900 };
 const CHECK_VIEWPORT = { width: 420, height: 640 };
 
 const profileDir = () => process.env.READER_PROFILE || path.join(import.meta.dirname, '../../data/browser-profile');
-const windowed = () => process.env.READER_BROWSER === 'window';
+/** A window needs a screen: always there on macOS and Windows, not on a Linux server. */
+const hasScreen = () => process.platform === 'darwin' || process.platform === 'win32' || !!process.env.DISPLAY || !!process.env.WAYLAND_DISPLAY;
+const mode = (): 'own' | 'window' | 'headless' => {
+  const asked = process.env.READER_BROWSER;
+  return asked === 'own' || asked === 'window' || asked === 'headless' ? asked : hasScreen() ? 'own' : 'headless';
+};
+const windowed = () => mode() === 'window';
 
-const own = () => process.env.READER_BROWSER === 'own';
+const own = () => mode() === 'own';
 
 interface Session { context: any; guard: Guard; stop(): Promise<void> }
 let sessionPromise: Promise<Session> | null = null;
@@ -105,7 +112,7 @@ function installedChrome(chromium: any): string {
 }
 
 /**
- * READER_BROWSER=own. Chrome is started as an ordinary program, not by Playwright: no automation switches, its own
+ * Chrome is started as an ordinary program, not by Playwright: no automation switches, its own
  * name and version, a normal window. The reader then attaches over Chrome's remote-debugging port (bound to
  * loopback, on a port Chrome picks) and opens its tabs there. The guard is still its only way out.
  */
@@ -119,7 +126,7 @@ async function startOwn(chromium: any, guard: Guard): Promise<{ context: any; st
     `--proxy-server=http://127.0.0.1:${guard.port}`, '--proxy-bypass-list=<-loopback>',
     '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
     '--no-first-run', '--no-default-browser-check', `--window-size=${VIEWPORT.width},${VIEWPORT.height}`,
-    ...(process.env.READER_CHROME_UNMARKED === '1' ? ['--disable-blink-features=AutomationControlled'] : []),
+    ...(process.env.READER_CHROME_UNMARKED !== '0' ? ['--disable-blink-features=AutomationControlled'] : []),
     ...(process.env.READER_CHROME_ARGS ?? '').split(/\s+/).filter(Boolean),
     'about:blank',
   ], { stdio: 'ignore' });
