@@ -148,9 +148,22 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       b.classList.toggle('is-active', active?.kind === 'level' && active.i === i);
     });
     nav.classList.add('has-items');
+    placePill();
     // A level the finger is waiting on has arrived: show it.
     if (drag?.live && active?.kind === 'level' && active.i < s.labels.length && s.at !== active.i) { drag.peeked = true; levels.peek(active.i); }
   }
+  /** Put the raised pill behind the length on the page. It slides there, except the first time it has somewhere to be. */
+  function placePill(): void {
+    const b = bar.querySelector<HTMLElement>('button.is-at');
+    if (!b || !b.offsetWidth) return; // not laid out (the card has never been shown)
+    bar.style.setProperty('--pill-x', `${b.offsetLeft}px`);
+    bar.style.setProperty('--pill-y', `${b.offsetTop}px`);
+    bar.style.setProperty('--pill-w', `${b.offsetWidth}px`);
+    bar.style.setProperty('--pill-h', `${b.offsetHeight}px`);
+    if (!bar.classList.contains('is-placed')) requestAnimationFrame(() => bar.classList.add('is-placed'));
+  }
+  const pillWatch = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(placePill) : null;
+  pillWatch?.observe(bar); // the buttons change width when a length is added, and the bar has no size until the card shows
   const offLevels = levels?.subscribe(drawLevels) ?? (() => {});
 
   /* ── the sections of the page showing ── */
@@ -418,6 +431,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       clearTimeout(leaveTimer);
       unsubscribe();
       offLevels();
+      pillWatch?.disconnect();
       finish(false);
       document.removeEventListener('pointerdown', onOutside, true);
       document.removeEventListener('keydown', onKey);
