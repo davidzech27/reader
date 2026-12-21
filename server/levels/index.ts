@@ -247,3 +247,53 @@ levels.post('/api/shorten', async (c) => {
     return new Response(JSON.stringify({ error: describeClaudeError(e).replace(/\boutline\b/gi, 'shorter version') }) + '\n', { headers });
   }
 });
+
+/* ───────── names for the lengths ─────────
+ * Once every length of an article exists, each gets two short names for its button's caption: what kind of thing it
+ * is (form) and what this article's version actually keeps (content). One call for all of them, so the names contrast. */
+
+export interface NameRequest { title: string; levels: { words: number; headings: string[]; text: string }[] }
+export interface LevelName { form: string; content: string }
+
+const NAMES = `An article can be heard at several lengths: the full text, then shorter versions, each written from the one above. You are given all of them, longest first. Name each one for the listener choosing between them.
+
+For every version give two names:
+- FORM: what kind of thing it is, in an editor's word (Full article, Abridged, Digest, Summary, Abstract, Gist, …). One or two words. Down the list they must read as a scale from longest to shortest, and no two the same.
+- CONTENT: what THIS version of THIS article keeps, so the listener can tell what they will and will not hear. At most three words, specific to the article, never a word about size ("quickly", "everything", "short").
+
+Reply with one line per version, in order, and nothing else:
+number|form|content`;
+
+export async function nameLevels(req: NameRequest, signal: AbortSignal, ask: typeof streamClaude = streamClaude): Promise<LevelName[]> {
+  const user = [`ARTICLE: ${req.title}`, '', ...req.levels.map((l, i) => {
+    const text = l.text.replace(/\s+/g, ' ').trim();
+    return `=== VERSION ${i} — ${l.words} words ===\nHEADINGS: ${l.headings.slice(0, 40).map((h) => h.slice(0, 70)).join(' | ')}\nTEXT: ${text.length > 6000 ? `${text.slice(0, 4500)} […] ${text.slice(-1200)}` : text}\n`;
+  })].join('\n');
+  let reply = '';
+  await ask(NAMES, user, (t) => { reply += t; }, signal, 'names');
+  const out: LevelName[] = [];
+  for (const line of reply.split('\n')) {
+    const m = /^\s*\**(\d+)\**\s*\|\s*([^|]+?)\s*\|\s*(.+?)\s*$/.exec(line);
+    if (m && Number(m[1]) === out.length) out.push({ form: m[2].replace(/[*_`]/g, '').slice(0, 24), content: m[3].replace(/[*_`]/g, '').slice(0, 40) });
+  }
+  if (out.length !== req.levels.length) throw new Error('Claude replied, but not with a name for every length.');
+  return out;
+}
+
+levels.post('/api/names', async (c) => {
+  let req: NameRequest;
+  try { req = await c.req.json(); } catch { return c.json({ error: { code: 'internal', message: 'Body must be JSON.' } }, 400); }
+  if (!Array.isArray(req?.levels) || req.levels.length < 2 || req.levels.length > 8 || req.levels.some((l) => typeof l?.text !== 'string' || !Array.isArray(l.headings))) return c.json({ error: { code: 'internal', message: 'levels are required.' } }, 400);
+  if (req.levels.reduce((n, l) => n + l.text.length, 0) > MAX_CHARS * 2) return c.json({ error: { code: 'internal', message: 'Too long to name.' } }, 413);
+  const hash = createHash('sha256').update(JSON.stringify(['names', VERSION, MODEL_KEY, req.title, req.levels.map((l) => [l.words, l.text])])).digest('hex');
+  const file = path.join(CACHE_DIR, hash + '.json');
+  try {
+    if (existsSync(file)) return c.json({ names: JSON.parse(await readFile(file, 'utf8')) });
+    const names = await nameLevels(req, c.req.raw.signal);
+    await mkdir(CACHE_DIR, { recursive: true }); await writeFile(file, JSON.stringify(names));
+    return c.json({ names });
+  } catch (e) {
+    if (!c.req.raw.signal.aborted) console.warn(`[names] ${describeClaudeError(e)}`);
+    return c.json({ error: { code: 'internal', message: describeClaudeError(e) } }, 502);
+  }
+});

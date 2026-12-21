@@ -150,8 +150,15 @@ function open(full: ReaderDocument) {
   const share = (lvl: number) => levels[lvl].words.length / Math.max(1, fullWords.length);
   const more = () => !ended && levels.length < MAX_LEVELS;
   const levelSubs = new Set<() => void>();
+  let names: { form: string; content: string }[] = [];
+  /** How long a length takes to hear at the current speed. */
+  const listen = (lvl: number) => {
+    const s = (levels[lvl].words.length / 165 / player.getState().rate) * 60;
+    return s < 50 ? `${Math.max(5, Math.round(s / 5) * 5)} sec` : s < 600 ? `${Math.round(s / 30) / 2} min`.replace('.5', '½').replace(/^0½/, '½') : `${Math.round(s / 60)} min`;
+  };
+  const caption = (lvl: number) => [names[lvl]?.form ?? (lvl === 0 ? 'Full article' : ''), names[lvl]?.content, listen(lvl)].filter(Boolean);
   const outlineUi = createOutline({ root: root0, player: voice, levels: {
-    get: () => ({ labels: levels.map((_, i) => (i === 0 ? 'Full' : `${Math.max(1, Math.round(share(i) * 100))}%`)), at: pageLvl, voice: voiceLvl, more: more(), busy: wanted !== voiceLvl ? wanted : undefined }),
+    get: () => ({ labels: levels.map((_, i) => (i === 0 ? 'Full' : `${Math.max(1, Math.round(share(i) * 100))}%`)), captions: levels.map((_, i) => caption(i)), at: pageLvl, voice: voiceLvl, more: more(), busy: wanted !== voiceLvl ? wanted : undefined }),
     peek(t) {
       if (levels[t]) { showPage(t); bring(voiceIn(t)); mark(); }
       else if (t === levels.length && more()) void next().catch(() => {}); // start writing it; it shows when it arrives
@@ -298,8 +305,19 @@ function open(full: ReaderDocument) {
     while (more() && lab.get().preload) {
       const had = levels.length;
       try { await next(); } catch { return; } // it is tried again when the level is asked for
-      if (levels.length === had) return;
+      if (levels.length === had) break;
     }
+    // Every length is there: name them (what kind of thing each is, and what this article's version keeps).
+    if (more() || levels.length < 2) return;
+    try {
+      const r = await fetch('/api/names', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: full.title, levels: levels.map((l) => ({
+        words: l.words.length,
+        headings: l.doc.blocks.filter((b) => b.kind === 'heading').map((b) => (b as { inlines: { text: string }[] }).inlines.map((i) => i.text).join('')),
+        text: l.doc.blocks.filter((b) => b.kind !== 'heading' && 'inlines' in b).map((b) => (b as { inlines: { text: string }[] }).inlines.map((i) => i.text).join('')).join('\n'),
+      })) }) });
+      const j = await r.json();
+      if (r.ok && Array.isArray(j.names) && j.names.length === levels.length) { names = j.names; for (const l of levelSubs) l(); }
+    } catch { /* the captions show the listening time alone */ }
   })();
   trackReading(full, fullWords, asFull, { get scroller() { return view.scroller; }, get article() { return view.article; } });
   const going = () => { const st = player.getState().status; return st === 'playing' || st === 'loading'; };

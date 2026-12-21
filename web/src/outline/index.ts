@@ -22,7 +22,7 @@ type Source = (doc: ReaderDocument, onEntry: (e: OutlineEntry) => void, signal: 
 export interface OutlinePage { doc: ReaderDocument; words: Word[]; view: ReaderView; source?: Source }
 export interface LevelSwitch {
   /** labels: one per level that exists. at: the one on the page. voice: the one being read. more: a shorter one may exist. busy: one being written. */
-  get(): { labels: string[]; at: number; voice: number; more: boolean; busy?: number };
+  get(): { labels: string[]; at: number; voice: number; more: boolean; busy?: number; /** per level: what to say about it under the bar (name, what it keeps, how long). */ captions?: string[][] };
   /** Show a level on the page without moving the voice. */
   peek(level: number): void;
   /** Move the voice to a level. */
@@ -90,7 +90,9 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   bar.setAttribute('aria-label', 'Length');
   const list = document.createElement('div');
   list.className = 'ol-list';
-  if (levels) panel.appendChild(bar);
+  const cap = document.createElement('div'); // about the length on the page: its name, what it keeps, how long it takes
+  cap.className = 'ol-cap';
+  if (levels) panel.append(bar, cap);
   panel.appendChild(list);
   const pop = document.createElement('div');
   pop.className = 'ol-pop';
@@ -148,6 +150,11 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       b.classList.toggle('is-active', active?.kind === 'level' && active.i === i);
     });
     nav.classList.add('has-items');
+    const about = s.captions?.[active?.kind === 'level' && active.i < s.labels.length ? active.i : s.at] ?? [];
+    if (cap.dataset.text !== about.join('|')) {
+      cap.dataset.text = about.join('|');
+      cap.replaceChildren(...about.map((t, i) => Object.assign(document.createElement(i === 0 ? 'b' : 'span'), { textContent: t })));
+    }
     placePill();
     // A level the finger is waiting on has arrived: show it.
     if (drag?.live && active?.kind === 'level' && active.i < s.labels.length && s.at !== active.i) { drag.peeked = true; levels.peek(active.i); }
