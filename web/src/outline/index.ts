@@ -377,10 +377,14 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       else (document.activeElement as HTMLElement | null)?.blur?.();
       return;
     }
-    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && open && nav.contains(document.activeElement)) {
-      const i = items.findIndex((it) => it.row === document.activeElement);
-      const next = items[e.key === 'ArrowDown' ? Math.min(items.length - 1, i + 1) : Math.max(0, i < 0 ? 0 : i - 1)];
-      if (next) { e.preventDefault(); next.row.focus(); }
+    // While the card is open, j / k walk its titles like down / up (elsewhere they step the voice by sentence).
+    const down = e.key === 'ArrowDown' || (e.code === 'KeyJ' && !e.shiftKey), up = e.key === 'ArrowUp' || (e.code === 'KeyK' && !e.shiftKey);
+    const letter = e.code === 'KeyJ' || e.code === 'KeyK';
+    if ((down || up) && open && !inField && (letter || nav.contains(document.activeElement))) {
+      let i = items.findIndex((it) => it.row === document.activeElement);
+      if (i < 0) i = now + (down ? -1 : 1); // nothing focused yet: start from the section being read
+      const next = items[down ? Math.min(items.length - 1, i + 1) : Math.max(0, i - 1)];
+      if (next) { e.preventDefault(); next.row.focus(); next.row.scrollIntoView({ block: 'nearest' }); }
     }
   };
   document.addEventListener('keydown', onKey);
