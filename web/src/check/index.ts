@@ -14,7 +14,8 @@ const ASK_EVERY_MS = 1000;
 const PICTURE_EVERY_MS = 200;
 
 /** Watch for checks until the returned function is called (when the article has loaded, or failed). */
-export function watchChecks(mount: HTMLElement): () => void {
+export function watchChecks(mount: HTMLElement, article: string): () => void {
+  const same = (a: string, b: string) => { try { return new URL(a).href === new URL(b).href; } catch { return a === b; } };
   let stopped = false;
   let showing: { check: PendingCheck; root: HTMLElement; stop(): void } | null = null;
   let timer = 0;
@@ -101,7 +102,8 @@ export function watchChecks(mount: HTMLElement): () => void {
     let checks: PendingCheck[] = [];
     try {
       const r = await fetch('/api/checks', { cache: 'no-store' });
-      if (r.ok) checks = ((await r.json()) as { checks: PendingCheck[] }).checks ?? [];
+      // Only checks that stand in front of this article: another page loading elsewhere may have one of its own.
+      if (r.ok) checks = (((await r.json()) as { checks: PendingCheck[] }).checks ?? []).filter((c) => !c.article || same(c.article, article));
     } catch { /* asked again in a moment */ }
     if (stopped) return;
     // The one being shown stays while it is still waiting; otherwise the first that is.

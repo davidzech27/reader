@@ -68,6 +68,8 @@ export interface PageOptions {
   timeoutMs?: number;
   /** Stops the load: the tab is closed, its requests are dropped, and the call rejects. */
   signal?: AbortSignal;
+  /** The article this page is being loaded for, so a check on it is shown to whoever asked for that article. */
+  article?: string;
 }
 
 export class BrowserError extends Error {
@@ -318,10 +320,10 @@ export async function checkInput(id: string, input: CheckInput): Promise<boolean
 }
 
 /** The page is showing a check: offer it to the person and wait until it is gone. */
-async function waitForPerson(page: any, host: string): Promise<void> {
+async function waitForPerson(page: any, host: string, article?: string): Promise<void> {
   const id = randomUUID();
   await page.setViewportSize(CHECK_VIEWPORT).catch(() => {});
-  checks.set(id, { info: { id, host, ...CHECK_VIEWPORT }, page });
+  checks.set(id, { info: { id, host, ...(article ? { article } : {}), ...CHECK_VIEWPORT }, page });
   console.log(`[browser] ${host} is asking for a human check: it is shown in the reader for a person to pass (waiting up to ${Math.round(HUMAN_WAIT_MS / 1000)} s)`);
   try {
     const deadline = Date.now() + HUMAN_WAIT_MS;
@@ -396,12 +398,17 @@ export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Pro
     const sheets: Promise<CapturedSheet | null>[] = [];
     let count = 0;
     let frames = false;
+    // A check is showing: whatever its page asks for is let through. The check itself is a frame with pictures in it,
+    // and it cannot draw (or be passed) with those held back.
+    let checking = false;
 
     await page.route('**/*', async (route: any) => {
       try {
         const req = route.request();
         const type: string = req.resourceType();
-        if (!/^https?:/i.test(req.url()) || !ALLOWED.has(type)) return await route.abort();
+        if (!/^https?:/i.test(req.url())) return await route.abort();
+        if (checking) return await route.continue();
+        if (!ALLOWED.has(type)) return await route.abort();
         // Embeds are not needed to read an article (frames are let in only for a page that is nothing but a frame).
         if (type === 'document' && req.frame() !== page.mainFrame() && !frames) return await route.abort();
         if (++count > MAX_REQUESTS) return await route.abort();
@@ -423,7 +430,16 @@ export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Pro
     const arrive = async () => {
       await open();
       await settle(page, 4000);
-      if (await page.evaluate(CHALLENGE).catch(() => false)) await waitForPerson(page, new URL(opts.url).host);
+      if (!(await page.evaluate(CHALLENGE).catch(() => false))) return;
+      // Loaded again with nothing held back; it may then let the browser through by itself.
+      checking = true;
+      try {
+        await open();
+        await settle(page, 4000);
+        if (await page.evaluate(CHALLENGE).catch(() => false)) await waitForPerson(page, new URL(opts.url).host, opts.article);
+      } finally {
+        checking = false;
+      }
     };
     await arrive();
 

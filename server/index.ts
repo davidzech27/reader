@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 import type { ApiError } from '../shared/contracts.ts';
 import { proxyAsset } from './extract/asset.ts';
 import { checkInput, checkPicture, closeBrowser, pendingChecks, warmBrowser } from './extract/browser.ts';
-import { ReaderError } from './extract/net.ts';
+import { Cancelled, ReaderError } from './extract/net.ts';
 import { extract } from './extract/pipeline.ts';
 import { history } from './history/index.ts';
 import { outline } from './outline/index.ts';
@@ -63,6 +63,7 @@ function rateLimit(name: string, perMinute: number) {
 
 function fail(c: Context, e: unknown): Response {
   if (e instanceof ReaderError) return c.json(e.toJSON(), e.status as any);
+  if (e instanceof Cancelled) return c.body(null, 499 as any); // the one asking has gone; nobody reads this
   console.error('[server] unexpected error:', e);
   return c.json<ApiError>({ error: { code: 'internal', message: 'Internal error' } }, 500);
 }
@@ -79,7 +80,7 @@ app.get('/api/extract', rateLimit('extract', Number(process.env.EXTRACT_RPM ?? 3
   if (!url) return fail(c, new ReaderError('bad_url', 'Missing ?url='));
   try {
     const t = performance.now();
-    const { doc, meta } = await extract(url, { fresh: c.req.query('fresh') === '1', prefer: c.req.query('archived') === '1' ? 'archive-only' : c.req.query('live') === '1' ? 'live' : 'archive' });
+    const { doc, meta } = await extract(url, { signal: c.req.raw.signal, fresh: c.req.query('fresh') === '1', prefer: c.req.query('archived') === '1' ? 'archive-only' : c.req.query('live') === '1' ? 'live' : 'archive' });
     const timing = Object.entries({ ...meta.timings, total: Math.round(performance.now() - t) })
       .map(([k, v]) => `${k};dur=${v}`)
       .join(', ');

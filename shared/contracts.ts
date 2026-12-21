@@ -174,6 +174,8 @@ export interface PendingCheck {
   id: string;
   /** The site asking. */
   host: string;
+  /** The article that was being loaded when it came up (the address /api/extract was given). */
+  article?: string;
   /** Size of the pictures in CSS pixels, and the space a tap's x / y are in. */
   width: number;
   height: number;

@@ -56,7 +56,8 @@ export interface ExtractMeta {
 interface CacheEntry { doc: ReaderDocument; meta: ExtractMeta; expires: number }
 const docCache = new Map<string, CacheEntry>();
 const themeCache = new Map<string, { theme: Theme; expires: number }>();
-const inflight = new Map<string, Promise<{ doc: ReaderDocument; meta: ExtractMeta }>>();
+/** Loads under way. One load serves everyone asking for the same page; it is stopped when the last of them has gone. */
+const inflight = new Map<string, { job: Promise<{ doc: ReaderDocument; meta: ExtractMeta }>; waiting: number; nobody: AbortController }>();
 
 export function clearCaches(): void {
   noArchive.clear();
@@ -145,7 +146,7 @@ async function load(target: URL, timings: Record<string, number>, { via, signal 
 
   let done = clock();
   try {
-    await withPage({ url: openUrl, signal }, async (s) => {
+    await withPage({ url: openUrl, signal, article: target.href }, async (s) => {
       // The archive's toolbar and stylesheets must be gone before the page is read or measured.
       // (archive.today is not measured at all, and its header carries the capture time: left as it is.)
       if (via?.source === 'wayback') await s.page.evaluate(stripChromeExpression('wayback')).catch(() => 0);
@@ -350,7 +351,7 @@ export type { Prefer } from './routes.ts';
  * The live page, the Wayback copy and archive.today's copy are all started here, at once. `decide` (routes.ts)
  * names the winner by preference as results come in; the moment there is one, the others are stopped.
  */
-async function run(target: URL, prefer: Prefer = 'archive'): Promise<Result> {
+async function run(target: URL, prefer: Prefer = 'archive', nobodyWaiting?: AbortSignal): Promise<Result> {
   const key = cacheKey(target);
   const t0 = performance.now();
   const stop = new AbortController();
@@ -381,12 +382,18 @@ async function run(target: URL, prefer: Prefer = 'archive'): Promise<Result> {
 
   let patienceOver = false;
   const patience = prefer === 'archive' ? setTimeout(() => { patienceOver = true; wake(); }, ARCHIVE_FIRST_WAIT_MS) : undefined;
+  // Whoever asked has gone (closed the page, opened another): every route stops, and so does any check it was showing.
+  nobodyWaiting?.addEventListener('abort', () => wake(), { once: true });
   let decision = decide(prefer, routes);
-  while (decision === 'wait') {
+  while (decision === 'wait' && !nobodyWaiting?.aborted) {
     await new Promise<void>((r) => (wake = r));
     decision = decide(prefer, routes, patienceOver);
   }
   clearTimeout(patience);
+  if (decision === 'wait') {
+    stop.abort(new Cancelled());
+    throw new Cancelled();
+  }
   // Both archives answered, and neither has the page: they are not asked again for a while. (A bot check that
   // nobody passed is not an answer.)
   const failure = (n: RouteName) => (routes[n]?.status === 'failed' ? (routes[n] as { error?: unknown }).error : undefined);
@@ -418,7 +425,7 @@ async function run(target: URL, prefer: Prefer = 'archive'): Promise<Result> {
 /** Raise when the extraction changes what an article's blocks are, so saved copies are made again. */
 const EXTRACTOR = 3;
 
-export async function extract(rawUrl: string, opts: { fresh?: boolean; prefer?: Prefer } = {}): Promise<{ doc: ReaderDocument; meta: ExtractMeta }> {
+export async function extract(rawUrl: string, opts: { fresh?: boolean; prefer?: Prefer; /** Aborts when the one asking has gone. */ signal?: AbortSignal } = {}): Promise<{ doc: ReaderDocument; meta: ExtractMeta }> {
   const target = parseTarget(rawUrl);
   await assertPublicHost(target);
   const prefer = opts.prefer ?? 'archive';
@@ -441,11 +448,16 @@ export async function extract(rawUrl: string, opts: { fresh?: boolean; prefer?: 
     else if (saved) return { doc: saved.doc, meta: { cache: 'saved', source: saved.source, theme: 'measured', timings: {} } };
   }
 
-  let job = inflight.get(key);
-  if (!job) {
-    job = run(target, prefer).finally(() => inflight.delete(key));
-    inflight.set(key, job);
+  let load = inflight.get(key);
+  if (!load) {
+    const nobody = new AbortController();
+    const mine = (load = { job: run(target, prefer, nobody.signal).finally(() => { if (inflight.get(key) === mine) inflight.delete(key); }), waiting: 0, nobody });
+    inflight.set(key, load);
   }
+  const { job } = load;
+  load.waiting++;
+  const waitingFor = load;
+  opts.signal?.addEventListener('abort', () => { if (--waitingFor.waiting === 0) waitingFor.nobody.abort(); }, { once: true });
   let result: Awaited<typeof job>;
   try { result = await job; } catch (e) {
     if (stale) return { doc: stale.doc, meta: { cache: 'saved', source: stale.source, theme: 'measured', timings: {} } };

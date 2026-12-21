@@ -430,10 +430,12 @@ async function e2e(): Promise<void> {
     if (url.pathname.startsWith('/check/')) {
       if (!/(^|; )person=1/.test(req.headers.cookie ?? '')) {
         return void res.writeHead(403, { 'content-type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>Just a moment...</title></head><body style="margin:0"><h1>Verify you are human</h1>
-<button style="position:fixed;left:0;top:100px;width:100%;height:200px" onclick="document.cookie='person=1; path=/'; location.reload()">I am a person</button></body></html>`);
+<iframe class="g-recaptcha" src="/check-widget" style="position:fixed;left:0;top:100px;width:100%;height:200px;border:0"></iframe></body></html>`);
       }
       url.pathname = url.pathname.slice(6);
     }
+    // The check itself is a frame with a picture in it, as real ones are; its button only works once the picture has loaded.
+    if (url.pathname === '/check-widget') return page(`<body style="margin:0"><button disabled style="position:fixed;inset:0;width:100%;height:100%" onclick="document.cookie='person=1; path=/'; parent.location.reload()">I am a person <img src="/img/pixel.png" onload="this.parentNode.disabled = false"></button></body>`);
     // /framed/*: pages with no text of their own, around a frame that has the article.
     const full = 'style="border:0;position:fixed;left:0;top:0;width:100vw;height:100vh"';
     if (url.pathname === '/framed/same') return page(`<body style="margin:0"><iframe src="/themed.html" ${full}></iframe></body>`);
@@ -679,9 +681,16 @@ async function e2e(): Promise<void> {
       const pending = async () => ((await (await app.request('/api/checks')).json()) as { checks: { id: string; host: string; width: number; height: number }[] }).checks;
       const until = async <T>(get: () => Promise<T | undefined | false>) => { for (let i = 0; i < 100; i++) { const v = await get(); if (v) return v; await new Promise((r) => setTimeout(r, 100)); } return undefined; };
       eq('no check is waiting to begin with', await pending(), []);
+      // Someone opens the page and leaves before passing the check: the load and its check go with them.
+      const leaving = new AbortController();
+      const left = Promise.resolve(app.request(`/api/extract?live=1&url=${encodeURIComponent(page)}`, { signal: leaving.signal })).catch(() => null);
+      check('a check comes up for them', !!(await until(async () => (await pending())[0])));
+      leaving.abort();
+      check('when they leave, the check is withdrawn', await until(async () => (await pending()).length === 0), await pending());
+      await left;
       const loading = app.request(`/api/extract?live=1&url=${encodeURIComponent(page)}`);
       const c = await until(async () => (await pending())[0]);
-      eq('the check is offered, with the site that asks', c && [c.host, c.width, c.height], [new URL(origin).host, 420, 640]);
+      eq('the check is offered, with the site that asks and the article it stands in front of', c && [c.host, (c as any).article, c.width, c.height], [new URL(origin).host, page, 420, 640]);
       const pic = await app.request(`/api/checks/${c!.id}/picture`);
       const jpeg = new Uint8Array(await pic.arrayBuffer());
       eq('a picture of the checked tab (JPEG)', [pic.status, pic.headers.get('content-type'), jpeg[0], jpeg[1], jpeg.length > 2000], [200, 'image/jpeg', 0xff, 0xd8, true]);

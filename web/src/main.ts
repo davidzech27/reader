@@ -422,7 +422,7 @@ if (!url) {
 }
 if (url) {
   entry.setLoading(true, url);
-  const unwatch = watchChecks(mount); // a site's bot check, if one comes up, is shown here for the person to pass
+  const unwatch = watchChecks(mount, url); // a site's bot check, if one comes up, is shown here for the person to pass
   extract(url).finally(unwatch).then((doc) => {
     if (params.has('fresh')) { params.delete('fresh'); history.replaceState(null, '', linkFor(url, params)); } // reloading should not fetch it yet again
     entry.destroy(); open(doc);
