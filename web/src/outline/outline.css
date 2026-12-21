@@ -107,7 +107,7 @@
 .ol-row.is-now, .ol-row.is-active, .ol:not(.is-scrubbing) .ol-row:hover { color: var(--rd-text); }
 .ol-row.is-now::before, .ol-row.is-active::before { background: var(--rd-text); }
 .ol-row.is-now, .ol-row.is-active { background: var(--rd-surface-2); }
-.ol.is-scrubbing .ol-row.is-now:not(.is-active) { background: color-mix(in srgb, var(--rd-surface-2) 45%, transparent); } /* the ghost: where the voice is, a fainter fill */
+.ol.is-scrubbing .ol-row.is-now:not(.is-active) { background: rgba(0, 0, 0, 0.02); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.12), inset 0 0 0 0.5px rgba(0, 0, 0, 0.05); } /* the ghost: where the voice is, pressed in */
 .ol-row:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: -2px; }
 
 @keyframes ol-in { from { opacity: 0; } }
@@ -144,7 +144,7 @@
 .ol-levels > button:hover { color: var(--rd-text); }
 .ol-levels > button { position: relative; z-index: 1; } /* above the pill and its ghost */
 /* is-voice: the level being read — dark text. is-at: the level on the page — the raised pill. They part only in a
-   peek, and then a faint copy of the pill (the ghost) stays on the voice's level. */
+   peek, and then a dent the shape of the pill (the ghost) stays on the voice's level. */
 .ol-levels > button.is-voice { color: var(--rd-text); }
 /* Under the bar: the length on the page by name, what it keeps, how long it takes to hear. */
 .ol-cap { flex: none; display: flex; align-items: baseline; gap: 6px; min-height: 16px; padding: 6px 8px 2px; font: 400 11px/16px var(--rd-font-ui); color: var(--rd-muted); white-space: nowrap; overflow: hidden; }
@@ -163,10 +163,10 @@
 .ol-levels::after {
   content: ""; position: absolute; left: 0; top: var(--pill-y, 0); width: var(--ghost-w, 0); height: var(--pill-h, 0);
   transform: translateX(var(--ghost-x, 0)); border-radius: 6px;
-  background: var(--rd-float-solid); opacity: 0; pointer-events: none;
-  transition: opacity 0.18s ease;
+  background: rgba(0, 0, 0, 0.035); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.14), inset 0 0 0 0.5px rgba(0, 0, 0, 0.05);
+  opacity: 0; pointer-events: none; transition: opacity 0.18s ease;
 }
-.ol-levels.has-ghost::after { opacity: 0.5; }
+.ol-levels.has-ghost::after { opacity: 1; }
 .ol-levels > button.is-active { color: var(--rd-text); }
 .ol-levels > button.is-busy { animation: ol-pulse 0.8s ease-in-out infinite alternate; color: var(--rd-text); }
 .ol-levels > button:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: -2px; }
