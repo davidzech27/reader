@@ -696,6 +696,7 @@ async function e2e(): Promise<void> {
       eq('a picture of the checked tab (JPEG)', [pic.status, pic.headers.get('content-type'), jpeg[0], jpeg[1], jpeg.length > 2000], [200, 'image/jpeg', 0xff, 0xd8, true]);
       const post = (id: string, input: unknown) => app.request(`/api/checks/${id}/input`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
       eq('input that is not a tap, text or a key is refused', [(await post(c!.id, { type: 'eval', code: '1' })).status, (await post(c!.id, 'x')).status], [404, 400]);
+      eq('keys: the ones for typing and moving the cursor, nothing that leaves the page', [(await post(c!.id, { type: 'key', key: 'Escape' })).status, (await post(c!.id, { type: 'key', key: 'ArrowLeft' })).status, (await post(c!.id, { type: 'key', key: 'F5' })).status, (await post(c!.id, { type: 'key', key: 'Control+L' })).status], [204, 204, 404, 404]);
       // The person taps the middle of the button, on a picture drawn at half size.
       const tap = tapPoint(c!, { left: 20, top: 50, width: 210, height: 320 }, 20 + 105, 50 + 100);
       // …as a pointer does it: moved there, pressed, released.
@@ -706,6 +707,18 @@ async function e2e(): Promise<void> {
       const again = await app.request(`/api/extract?live=1&fresh=1&url=${encodeURIComponent(page)}`);
       eq('the browser remembers: the same site does not ask again', [again.status, await pending()], [200, []]);
       await again.body?.cancel();
+    }
+
+    {
+      // A Wayback copy of a page that had a check on it is a picture of a check: nobody is asked to pass it.
+      const pending = async () => ((await (await app.request('/api/checks')).json()) as { checks: unknown[] }).checks.length;
+      let asked = 0;
+      const watch = setInterval(async () => { asked += await pending(); }, 200);
+      const t = performance.now();
+      const r = await api('/api/extract', `${origin}/gone/turnstile.html`);
+      clearInterval(watch);
+      eq('an archived page with a check box on it asks nobody anything', [r.status, asked, performance.now() - t < 20_000], [502, 0, true]);
+      await r.body?.cancel();
     }
 
     console.log('e2e: the browser can only reach the network through the guard');

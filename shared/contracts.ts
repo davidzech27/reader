@@ -185,7 +185,8 @@ export type CheckInput =
   /** The pointer as the person moves it: every movement, and each press and release (so drags work too). */
   | { type: 'move' | 'down' | 'up'; x: number; y: number }
   | { type: 'text'; text: string }
-  | { type: 'key'; key: 'Enter' | 'Backspace' | 'Tab' };
+  /** A key that is not a character: Enter, Backspace, Tab, Escape, Delete, Home, End, or an arrow (ArrowLeft…). */
+  | { type: 'key'; key: string };
 
 export interface VoiceRef { provider: 'cartesia'; voiceId: string; model?: string }
 

@@ -146,7 +146,7 @@ async function load(target: URL, timings: Record<string, number>, { via, signal 
 
   let done = clock();
   try {
-    await withPage({ url: openUrl, signal, article: target.href }, async (s) => {
+    await withPage({ url: openUrl, signal, article: target.href, mayCheck: via?.source !== 'wayback' }, async (s) => {
       // The archive's toolbar and stylesheets must be gone before the page is read or measured.
       // (archive.today is not measured at all, and its header carries the capture time: left as it is.)
       if (via?.source === 'wayback') await s.page.evaluate(stripChromeExpression('wayback')).catch(() => 0);
@@ -285,7 +285,7 @@ export function archivable(e: unknown): 'gone' | 'empty' | null {
 /** For archive.today copies: the original site's look, measured on a Wayback capture of the same address. */
 async function themeFromWayback(wb: Snapshot, article: ExtractedArticle): Promise<Theme | null> {
   try {
-    return await withPage({ url: wb.openUrl }, async (s) => {
+    return await withPage({ url: wb.openUrl, mayCheck: false }, async (s) => {
       await s.page.evaluate(stripChromeExpression('wayback')).catch(() => 0);
       const url = await s.page.url();
       const at = typeof url === 'string' ? parseWayback(url) : null;

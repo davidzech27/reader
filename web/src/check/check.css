@@ -18,11 +18,12 @@
   cursor: pointer; touch-action: none; /* a finger on the picture moves the tab's pointer, not this page */
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
 }
-.rd-check-type {
-  display: block; width: 100%; margin-top: 0.75rem;
-  padding: 0.6rem 0; border: 0; border-bottom: 1px solid var(--rd-muted); border-radius: 0;
-  background: transparent; color: inherit; font: 400 1.0625rem/1.4 inherit; font-family: inherit; /* >=16px: no iOS zoom on focus */
-  outline: none;
+/* Out of sight, but a real field: focusing it is what brings up a phone's keyboard. 16px, or iOS zooms in. */
+.rd-check-field { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; pointer-events: none; }
+.rd-check-keyboard {
+  display: none; margin-top: 0.75rem; padding: 0.5rem 1rem;
+  border: 1px solid var(--rd-hairline); border-radius: 999px; background: transparent; color: var(--rd-muted);
+  font: 400 0.875rem/1.2 inherit; font-family: inherit;
 }
-.rd-check-type:focus { border-bottom-color: var(--rd-text); }
-.rd-check-type::placeholder { color: var(--rd-muted); opacity: 1; }
+/* Only where there is no keyboard to just type on. */
+@media (pointer: coarse) { .rd-check-keyboard { display: inline-block; } }

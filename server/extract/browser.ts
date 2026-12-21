@@ -70,6 +70,11 @@ export interface PageOptions {
   signal?: AbortSignal;
   /** The article this page is being loaded for, so a check on it is shown to whoever asked for that article. */
   article?: string;
+  /**
+   * False for a page that cannot be asking anything of the person: a Wayback copy. If the page it archived was a
+   * check, or had one on it, that is a picture of a check, not a check.
+   */
+  mayCheck?: boolean;
 }
 
 export class BrowserError extends Error {
@@ -283,6 +288,8 @@ const CHALLENGE = `(() => {
 })()`;
 
 const checks = new Map<string, { info: PendingCheck; page: any }>();
+/** Keys a person may press in a checked tab besides characters. Nothing that leaves the page (no F-keys, no shortcuts). */
+const KEYS = new Set(['Enter', 'Backspace', 'Tab', 'Escape', 'Delete', 'Home', 'End', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
 
 /** Checks a person could pass right now. */
 export function pendingChecks(): PendingCheck[] {
@@ -312,7 +319,7 @@ export async function checkInput(id: string, input: CheckInput): Promise<boolean
       }
     } else if (input.type === 'text') {
       await c.page.keyboard.type(String(input.text).slice(0, 200));
-    } else if (input.type === 'key' && ['Enter', 'Backspace', 'Tab'].includes(input.key)) {
+    } else if (input.type === 'key' && KEYS.has(input.key)) {
       await c.page.keyboard.press(input.key);
     } else return false;
     return true;
@@ -430,7 +437,7 @@ export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Pro
     const arrive = async () => {
       await open();
       await settle(page, 4000);
-      if (!(await page.evaluate(CHALLENGE).catch(() => false))) return;
+      if (opts.mayCheck === false || !(await page.evaluate(CHALLENGE).catch(() => false))) return;
       // Loaded again with nothing held back; it may then let the browser through by itself.
       checking = true;
       try {

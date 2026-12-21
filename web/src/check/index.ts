@@ -11,6 +11,8 @@ import { h } from '../view/render.ts';
 import { tapPoint } from './tap.ts';
 
 const ASK_EVERY_MS = 1000;
+/** Keys sent as keys; every other key that types a character is sent as that character. */
+const KEYS = new Set(['Enter', 'Backspace', 'Tab', 'Escape', 'Delete', 'Home', 'End', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
 const PICTURE_EVERY_MS = 200;
 
 /** Watch for checks until the returned function is called (when the article has loaded, or failed). */
@@ -29,15 +31,14 @@ export function watchChecks(mount: HTMLElement, article: string): () => void {
     for (const k in tokens.vars) root.style.setProperty(k, tokens.vars[k]);
     const tab = h('img', { class: 'rd-check-tab', alt: `The check from ${check.host}. Tap it as you would the page itself.`, width: String(check.width), height: String(check.height), draggable: 'false' }) as HTMLImageElement;
     tab.style.maxWidth = `${check.width}px`;
-    const type = h('input', {
-      class: 'rd-check-type', type: 'text', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false',
-      placeholder: 'If it asks you to type, type here', 'aria-label': 'Type into the check',
-    }) as HTMLInputElement;
-    type.style.maxWidth = `${check.width}px`;
+    // A phone shows its keyboard only for a field: this one is out of sight, and the button below puts the cursor in it.
+    const field = h('input', { class: 'rd-check-field', type: 'text', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', 'aria-label': 'Type into the check' }) as HTMLInputElement;
+    const keyboard = h('button', { class: 'rd-check-keyboard', type: 'button' }, 'Keyboard');
+    keyboard.addEventListener('click', () => field.focus({ preventScroll: true }));
     root.append(
       h('h2', { class: 'rd-check-title' }, `${check.host} wants to know you’re a person`),
-      h('p', { class: 'rd-check-note' }, 'This is the page as the site sent it. Tap it here to pass its check, and the article will load.'),
-      tab, type,
+      h('p', { class: 'rd-check-note' }, 'This is the page as the site sent it. Use it here as you would the page itself, typing included, and the article will load.'),
+      tab, keyboard, field,
     );
     mount.appendChild(root);
 
@@ -79,21 +80,31 @@ export function watchChecks(mount: HTMLElement, article: string): () => void {
     const lift = (e: PointerEvent) => { if (tab.hasPointerCapture(e.pointerId)) queue({ type: 'up', ...at(e) }); };
     tab.addEventListener('pointerup', lift);
     tab.addEventListener('pointercancel', lift);
-    // What is typed goes straight to the tab; the field itself stays empty.
-    type.addEventListener('input', () => {
-      const text = type.value;
-      type.value = '';
-      if (text) void send(check.id, { type: 'text', text });
-    });
-    type.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter' && e.key !== 'Backspace' && e.key !== 'Tab') return;
+    // Typing goes to the tab wherever the cursor is in it, as on the page itself: no field to type into here.
+    // (Shortcuts, with Ctrl or Cmd held, stay this browser's own.)
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      if (KEYS.has(e.key)) queue({ type: 'key', key: e.key });
+      else if (e.key.length === 1) queue({ type: 'text', text: e.key });
+      else return; // a phone's keyboard reports no key: what it typed arrives through the field below
       e.preventDefault();
-      void send(check.id, { type: 'key', key: e.key });
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      const text = e.clipboardData?.getData('text') ?? '';
+      if (text) { e.preventDefault(); queue({ type: 'text', text }); }
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('paste', onPaste);
+    field.addEventListener('beforeinput', (e) => { if (e.inputType === 'deleteContentBackward') { e.preventDefault(); queue({ type: 'key', key: 'Backspace' }); } });
+    field.addEventListener('input', () => {
+      const text = field.value;
+      field.value = '';
+      if (text) queue({ type: 'text', text });
     });
 
     return {
       check, root,
-      stop() { live = false; clearTimeout(next); if (last) URL.revokeObjectURL(last); root.remove(); },
+      stop() { live = false; clearTimeout(next); document.removeEventListener('keydown', onKey); document.removeEventListener('paste', onPaste); if (last) URL.revokeObjectURL(last); root.remove(); },
     };
   }
 
@@ -104,6 +115,9 @@ export function watchChecks(mount: HTMLElement, article: string): () => void {
       const r = await fetch('/api/checks', { cache: 'no-store' });
       // Only checks that stand in front of this article: another page loading elsewhere may have one of its own.
       if (r.ok) checks = (((await r.json()) as { checks: PendingCheck[] }).checks ?? []).filter((c) => !c.article || same(c.article, article));
+      // The site's own check before an archive's: passing it gets the page that was asked for.
+      const host = (() => { try { return new URL(article).host; } catch { return ''; } })();
+      checks.sort((a, b) => Number(b.host === host) - Number(a.host === host));
     } catch { /* asked again in a moment */ }
     if (stopped) return;
     // The one being shown stays while it is still waiting; otherwise the first that is.
