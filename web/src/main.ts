@@ -299,6 +299,11 @@ function open(full: ReaderDocument) {
   window.addEventListener('keydown', (e) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || (e.target as Element | null)?.closest?.('input, textarea, [contenteditable]')) return;
     if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1);
+    else if ((e.key === ' ' || e.key === 'k') && !e.repeat && !(e.target as Element | null)?.closest?.('button, a, select, summary')) {
+      e.preventDefault(); // space would otherwise page down
+      const st = player.getState().status;
+      if (st === 'playing' || st === 'loading') player.pause(); else player.play();
+    }
   });
 }
 
