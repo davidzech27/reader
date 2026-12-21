@@ -291,6 +291,16 @@ function open(full: ReaderDocument) {
 
   speak(0, 0, 0, false);
   showPage(0, true);
+  // Have every length (and so every level's outline) ready before it is asked for: write down the ladder until it ends.
+  void (async () => {
+    if (!lab.get().preload) return;
+    await outlineDone.catch(() => {});
+    while (more() && lab.get().preload) {
+      const had = levels.length;
+      try { await next(); } catch { return; } // it is tried again when the level is asked for
+      if (levels.length === had) return;
+    }
+  })();
   trackReading(full, fullWords, asFull, { get scroller() { return view.scroller; }, get article() { return view.article; } });
   const going = () => { const st = player.getState().status; return st === 'playing' || st === 'loading'; };
   const toggle = () => { if (going()) player.pause(); else player.play(); };

@@ -29,13 +29,15 @@ export interface LabSettings {
   holdMs: number;
   /** Selecting text: nowhere, with a mouse only, or everywhere (a hold then selects and no longer changes speed). */
   select: 'off' | 'mouse' | 'all';
+  /** Write every shorter length as soon as an article opens, instead of each one when it is first asked for. */
+  preload: boolean;
   /** Show what the gesture layer made of each touch (for finding out why something does not respond on a device). */
   trace: boolean;
 }
 
 export const LAB_DEFAULTS: LabSettings = {
   wordDrag: true, wordGrab: 18, dragVoice: 'keeps', edgeZone: 90, edgeSpeed: 900, doubleTap: false,
-  peek: 'hold', peekPause: false, shrink: true, speedPause: false, holdMs: 250, select: 'off', trace: false,
+  peek: 'hold', peekPause: false, shrink: true, speedPause: false, holdMs: 250, select: 'off', trace: false, preload: true,
 };
 
 const KEY = 'reader.lab';
@@ -105,6 +107,7 @@ const ROWS: Row[] = [
   { key: 'peek', kind: 'choice', label: 'Choosing a section or length', hint: 'Hold to look: the voice follows when you let go. Look freely: only the page moves; “Read from here” moves the voice.', options: [['hold', 'hold to look'], ['look', 'look freely']] },
   { key: 'peekPause', kind: 'toggle', label: 'Voice waits while the card is pressed' },
   { key: 'shrink', kind: 'toggle', label: 'Card thins while pressed', hint: 'Narrow screens only.' },
+  { key: 'preload', kind: 'toggle', label: 'Write every length on opening', hint: 'All the shorter versions and their outlines are ready before you ask. Costs a few Claude calls per new article.' },
   { group: 'Holding' },
   { key: 'speedPause', kind: 'toggle', label: 'Voice waits while the speed changes' },
   { key: 'holdMs', kind: 'range', label: 'Stillness before a hold', min: 120, max: 600, step: 10, unit: 'ms' },
