@@ -42,7 +42,7 @@ export class Follower {
     on('touchend', end);
     on('touchcancel', end);
     on('keydown', (e) => {
-      if (/^(Arrow(Up|Down)|Page(Up|Down)|Home|End| )$/.test(e.key)) this.userScrolled();
+      if (/^(Arrow(Up|Down)|Page(Up|Down)|Home|End)$/.test(e.key)) this.userScrolled();
     });
     on('scroll', () => {
       if (this.expected >= 0 && Math.abs(el.scrollTop - this.expected) <= 1.5) return;
