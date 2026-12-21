@@ -144,6 +144,10 @@ function unit(): void {
     eq('whitespace collapsed, empty blocks dropped', htmlToBlocks('<p>  a\n   b <b> c</b>  </p><p>&nbsp;</p><div> </div><h2></h2>', opts), [
       { id: 'b0', kind: 'paragraph', inlines: [{ text: 'a b ' }, { text: 'c', marks: ['strong'] }] },
     ]);
+    eq('an inline element the page shows on its own line is not run into the words before it', htmlToBlocks('<h3>1. Memory is not one system<em data-reader-own-line="">and almost nothing impairs all of it</em></h3><p><span data-reader-own-line="">One line</span><span data-reader-own-line="">and another</span> then the rest</p>', opts).map((b: any) => [b.kind, b.inlines.map((i: any) => i.text)]), [
+      ['heading', ['1. Memory is not one system', '\n', 'and almost nothing impairs all of it']],
+      ['paragraph', ['One line', '\n', 'and another', '\n', 'then the rest']],
+    ]);
     eq('bare text + inline siblings form one paragraph', kinds(htmlToBlocks('<div>Hello <a href="x">there</a> friend<p>Next</p></div>', opts)), 'paragraph paragraph');
     eq('rules: no leading/trailing/duplicate', kinds(htmlToBlocks('<hr><p>a</p><hr><hr><p>b</p><hr>', opts)), 'paragraph rule paragraph');
     eq('unsafe link schemes dropped', (htmlToBlocks('<p><a href="javascript:alert(1)">x</a></p>', opts)[0] as any).inlines, [{ text: 'x' }]);
@@ -546,6 +550,15 @@ async function e2e(): Promise<void> {
       eq('rendered blocks', kinds(doc.blocks ?? []), 'paragraph paragraph paragraph heading paragraph');
       eq('title', doc.title, 'Rendered by script');
       eq('theme measured on rendered DOM', [doc.theme.background, doc.theme.text, doc.theme.link, doc.theme.bodyFont.family], ['#fffdf5', '#2b2b2b', '#0a7d33', 'Verdana, sans-serif']);
+    }
+
+    console.log("e2e: layout that only the page's styles decide");
+    {
+      const doc = (await (await app.request(`/api/extract?live=1&url=${encodeURIComponent(`${origin}/ownline.html`)}`)).json()) as ReaderDocument;
+      eq('a subtitle the styles put on its own line stays on its own line; an ordinary <em> stays in the run', doc.blocks?.filter((b) => b.kind === 'heading').map((b: any) => b.inlines.map((i: any) => i.text)), [
+        ['1. Memory is not one system', '\n', 'and almost nothing impairs all of it'], ['2. Encoding and ', 'retrieval', ' differ'],
+      ]);
+      check('the mark used for it does not leak into the document', !JSON.stringify(doc).includes('data-reader'), JSON.stringify(doc).match(/.{0,60}data-reader.{0,60}/)?.[0]);
     }
 
     console.log('e2e: dark theme + webfonts');

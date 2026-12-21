@@ -21,7 +21,7 @@ import {
   unwrapArchiveUrl, waybackClosest, waybackHistory, waybackOrigin, waybackSnapshot,
 } from './archive.ts';
 import type { Snapshot } from './archive.ts';
-import { assetRewriter, extractArticle } from './blocks.ts';
+import { assetRewriter, extractArticle, MARK_OWN_LINES } from './blocks.ts';
 import type { ExtractedArticle } from './blocks.ts';
 import { BrowserError, withPage } from './browser.ts';
 import type { PageSession } from './browser.ts';
@@ -149,6 +149,7 @@ async function load(target: URL, timings: Record<string, number>, { via, signal 
       // The archive's toolbar and stylesheets must be gone before the page is read or measured.
       // (archive.today is not measured at all, and its header carries the capture time: left as it is.)
       if (via?.source === 'wayback') await s.page.evaluate(stripChromeExpression('wayback')).catch(() => 0);
+      await s.page.evaluate(MARK_OWN_LINES).catch(() => 0);
       const [html, url] = [await s.page.content(), await s.page.url()];
       done('load');
       let tabUrl = openUrl;
@@ -179,6 +180,7 @@ async function load(target: URL, timings: Record<string, number>, { via, signal 
         const frameUrl = frame ? await frame.url() : '';
         if (frame && /^https?:/i.test(frameUrl)) {
           await assertPublicHost(parseTarget(frameUrl));
+          await frame.evaluate(MARK_OWN_LINES).catch(() => 0);
           const inner = await frame.content();
           const found = extractArticle(inner, frameUrl);
           if (found && found.textChars >= MIN_CHARS && found.textChars > (article?.textChars ?? 0)) {
@@ -414,7 +416,7 @@ async function run(target: URL, prefer: Prefer = 'archive'): Promise<Result> {
  * that still answer but no longer say what they used to).
  */
 /** Raise when the extraction changes what an article's blocks are, so saved copies are made again. */
-const EXTRACTOR = 2;
+const EXTRACTOR = 3;
 
 export async function extract(rawUrl: string, opts: { fresh?: boolean; prefer?: Prefer } = {}): Promise<{ doc: ReaderDocument; meta: ExtractMeta }> {
   const target = parseTarget(rawUrl);

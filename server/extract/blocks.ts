@@ -291,7 +291,22 @@ class Converter {
     for (const child of Array.from(el.childNodes ?? []) as El[]) this.visit(child, marks, href);
   }
 
+  /** A new line inside the block being written, unless it is already at the start of one. */
+  private ownLine(): void {
+    const last = this.cur[this.cur.length - 1];
+    if (last && !last.text.endsWith('\n')) this.cur.push({ text: '\n' });
+  }
+
   visit(node: El, marks: Mark[], href: string | undefined): void {
+    // An inline element the page's own styles put on a line of its own (a subtitle in an <em> inside a heading):
+    // the words on either side of it are not one run.
+    const apart = node.nodeType === 1 && !!node.hasAttribute?.(OWN_LINE_ATTR);
+    if (apart) this.ownLine();
+    this.visitNode(node, marks, href);
+    if (apart) this.ownLine();
+  }
+
+  private visitNode(node: El, marks: Mark[], href: string | undefined): void {
     if (node.nodeType === 3) return this.text(node.textContent ?? '', marks, href);
     if (node.nodeType !== 1) return;
     const tag = tagOf(node);
@@ -611,6 +626,21 @@ export function convertToBlocks(root: El, opts: ConvertOptions): Block[] {
 }
 
 /** Convenience for tests / fixtures: convert an HTML fragment directly (no Readability). */
+/**
+ * Only a browser knows how a page's styles lay it out. Run in the page before its HTML is read, this marks the
+ * inline elements (em, span, a…) that the styles display as a block, so the conversion keeps them on their own line.
+ */
+export const OWN_LINE_ATTR = 'data-reader-own-line';
+export const MARK_OWN_LINES = `(() => {
+  let n = 0;
+  for (const el of document.querySelectorAll('span, em, i, b, strong, a, small, label, cite, q, u, s, mark, abbr, time, font')) {
+    if (!el.textContent.trim() || !/^(block|flex|grid|list-item|table|flow-root)$/.test(getComputedStyle(el).display)) continue;
+    el.setAttribute(${JSON.stringify(OWN_LINE_ATTR)}, '');
+    n++;
+  }
+  return n;
+})()`;
+
 export function htmlToBlocks(html: string, opts: ConvertOptions): Block[] {
   const { document } = parseHTML(`<!doctype html><html><body>${html}</body></html>`);
   return convertToBlocks(document.body, opts);
