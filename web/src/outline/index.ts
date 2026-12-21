@@ -370,11 +370,21 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   const onKey = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
     const inField = !!(e.target as Element | null)?.closest?.('input, textarea, select, [contenteditable]');
-    if (e.key === 'Escape' && open) { sticky = false; setOpen(false); if (nav.contains(document.activeElement)) (document.activeElement as HTMLElement).blur(); return; }
+    if (e.key === 'Escape' && open) { const v = levels?.get(); if (levels && v && v.at !== v.voice) levels.cancel(); sticky = false; setOpen(false); if (nav.contains(document.activeElement)) (document.activeElement as HTMLElement).blur(); return; }
     if (e.key === 'o' && !inField) {
       sticky = !open; setOpen(sticky);
       if (sticky) setTimeout(() => (items[Math.max(0, now)]?.row ?? bar.querySelector<HTMLElement>('button'))?.focus(), 60); // once it is visible
       else (document.activeElement as HTMLElement | null)?.blur?.();
+      return;
+    }
+    // While the card is open, h / l walk the lengths: the card and the page show that length (a look, the voice stays);
+    // Enter on the button moves the voice to it, Enter on one of its titles moves the voice there, Escape puts it back.
+    if (open && levels && !inField && !e.shiftKey && (e.code === 'KeyH' || e.code === 'KeyL')) {
+      const v = levels.get();
+      const to = Math.min(v.labels.length - (v.more ? 0 : 1), Math.max(0, v.at + (e.code === 'KeyL' ? 1 : -1)));
+      e.preventDefault();
+      if (to !== v.at && !e.repeat) levels.peek(to);
+      (bar.children[to] as HTMLElement | undefined)?.focus();
       return;
     }
     // While the card is open, j / k walk its titles like down / up (elsewhere they step the voice by sentence).
