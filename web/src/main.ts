@@ -153,7 +153,7 @@ function open(full: ReaderDocument) {
   let names: { form: string; content: string }[] = [];
   /** How long a length takes to hear at the current speed. */
   const listen = (lvl: number) => {
-    const s = (levels[lvl].words.length / 165 / player.getState().rate) * 60;
+    const s = (levels[lvl].words.length / 165 / (player?.getState().rate ?? savedRate() ?? 1)) * 60; // asked for before the voice exists, too
     return s < 50 ? `${Math.max(5, Math.round(s / 5) * 5)} sec` : s < 600 ? `${Math.round(s / 30) / 2} min`.replace('.5', '½').replace(/^0½/, '½') : `${Math.round(s / 60)} min`;
   };
   const caption = (lvl: number) => [names[lvl]?.form ?? (lvl === 0 ? 'Full article' : ''), names[lvl]?.content, listen(lvl)].filter(Boolean);
