@@ -430,12 +430,13 @@ async function e2e(): Promise<void> {
     if (url.pathname.startsWith('/check/')) {
       if (!/(^|; )person=1/.test(req.headers.cookie ?? '')) {
         return void res.writeHead(403, { 'content-type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>Just a moment...</title></head><body style="margin:0"><h1>Verify you are human</h1>
+<input style="position:fixed;left:20px;top:20px;width:200px;height:30px;box-sizing:border-box"><input type="checkbox" style="position:fixed;left:300px;top:20px">
 <iframe class="g-recaptcha" src="/check-widget" style="position:fixed;left:0;top:100px;width:100%;height:200px;border:0"></iframe></body></html>`);
       }
       url.pathname = url.pathname.slice(6);
     }
     // The check itself is a frame with a picture in it, as real ones are; its button only works once the picture has loaded.
-    if (url.pathname === '/check-widget') return page(`<body style="margin:0"><button disabled style="position:fixed;inset:0;width:100%;height:100%" onclick="document.cookie='person=1; path=/'; parent.location.reload()">I am a person <img src="/img/pixel.png" onload="this.parentNode.disabled = false"></button></body>`);
+    if (url.pathname === '/check-widget') return page(`<body style="margin:0"><button disabled style="position:fixed;inset:0;width:100%;height:100%" onclick="document.cookie='person=1; path=/'; parent.location.reload()">I am a person <img src="/img/pixel.png" onload="this.parentNode.disabled = false"></button><textarea style="position:fixed;z-index:1;left:10px;top:150px;width:100px;height:20px;box-sizing:border-box;padding:0"></textarea></body>`);
     // /framed/*: pages with no text of their own, around a frame that has the article.
     const full = 'style="border:0;position:fixed;left:0;top:0;width:100vw;height:100vh"';
     if (url.pathname === '/framed/same') return page(`<body style="margin:0"><iframe src="/themed.html" ${full}></iframe></body>`);
@@ -694,6 +695,7 @@ async function e2e(): Promise<void> {
       const pic = await app.request(`/api/checks/${c!.id}/picture`);
       const jpeg = new Uint8Array(await pic.arrayBuffer());
       eq('a picture of the checked tab (JPEG)', [pic.status, pic.headers.get('content-type'), jpeg[0], jpeg[1], jpeg.length > 2000], [200, 'image/jpeg', 0xff, 0xd8, true]);
+      eq('with where a person could type in it, frames included (so a phone can open its keyboard there)', JSON.parse(pic.headers.get('x-reader-fields') ?? 'null'), [{ x: 20, y: 20, width: 200, height: 30 }, { x: 10, y: 250, width: 100, height: 20 }]);
       const post = (id: string, input: unknown) => app.request(`/api/checks/${id}/input`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
       eq('input that is not a tap, text or a key is refused', [(await post(c!.id, { type: 'eval', code: '1' })).status, (await post(c!.id, 'x')).status], [404, 400]);
       eq('keys: the ones for typing and moving the cursor, nothing that leaves the page', [(await post(c!.id, { type: 'key', key: 'Escape' })).status, (await post(c!.id, { type: 'key', key: 'ArrowLeft' })).status, (await post(c!.id, { type: 'key', key: 'F5' })).status, (await post(c!.id, { type: 'key', key: 'Control+L' })).status], [204, 204, 404, 404]);

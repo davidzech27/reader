@@ -14,7 +14,7 @@ import { cors } from 'hono/cors';
 import { pathToFileURL } from 'node:url';
 import type { ApiError } from '../shared/contracts.ts';
 import { proxyAsset } from './extract/asset.ts';
-import { checkInput, checkPicture, closeBrowser, pendingChecks, warmBrowser } from './extract/browser.ts';
+import { checkInput, checkFields, checkPicture, closeBrowser, pendingChecks, warmBrowser } from './extract/browser.ts';
 import { Cancelled, ReaderError } from './extract/net.ts';
 import { extract } from './extract/pipeline.ts';
 import { history } from './history/index.ts';
@@ -100,9 +100,9 @@ app.get('/api/checks', (c) => {
   return c.json({ checks: pendingChecks() });
 });
 app.get('/api/checks/:id/picture', async (c) => {
-  const jpeg = await checkPicture(c.req.param('id'));
+  const [jpeg, fields] = await Promise.all([checkPicture(c.req.param('id')), checkFields(c.req.param('id'))]);
   if (!jpeg) return c.body(null, 404);
-  return c.body(jpeg as Uint8Array<ArrayBuffer>, 200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store' });
+  return c.body(jpeg as Uint8Array<ArrayBuffer>, 200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store', 'x-reader-fields': JSON.stringify(fields) });
 });
 app.post('/api/checks/:id/input', async (c) => {
   const input = await c.req.json().catch(() => null);

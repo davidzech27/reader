@@ -167,7 +167,8 @@ export interface ApiError {
  * is waiting on one, the reader shows pictures of the checked browser tab and sends the person's pointer and typing.
  *
  * GET  /api/checks               ->  { checks: PendingCheck[] }   checks waiting for a person right now
- * GET  /api/checks/:id/picture   ->  image/jpeg, the tab as it looks now (404 once the check is over)
+ * GET  /api/checks/:id/picture   ->  image/jpeg, the tab as it looks now (404 once the check is over);
+ *                                    header x-reader-fields: JSON CheckField[], where in the picture a person could type
  * POST /api/checks/:id/input     body: CheckInput  ->  204 (404 once the check is over)
  */
 export interface PendingCheck {
@@ -180,6 +181,8 @@ export interface PendingCheck {
   width: number;
   height: number;
 }
+/** A text field in the checked tab, in the picture's pixels. */
+export interface CheckField { x: number; y: number; width: number; height: number }
 export type CheckInput =
   | { type: 'tap'; x: number; y: number }
   /** The pointer as the person moves it: every movement, and each press and release (so drags work too). */

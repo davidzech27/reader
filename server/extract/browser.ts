@@ -34,7 +34,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import type { CheckInput, PendingCheck } from '../../shared/contracts.ts';
+import type { CheckField, CheckInput, PendingCheck } from '../../shared/contracts.ts';
 import path from 'node:path';
 import { startGuard } from './guard.ts';
 import type { Guard } from './guard.ts';
@@ -301,6 +301,34 @@ export async function checkPicture(id: string): Promise<Uint8Array | null> {
   const c = checks.get(id);
   if (!c) return null;
   try { return await c.page.screenshot({ type: 'jpeg', quality: 70, timeout: 5000 }); } catch { return null; }
+}
+
+/** Where the visible text fields of one document are, in its own viewport. Runs in the page. */
+const FIELDS = `[...document.querySelectorAll('input, textarea, [contenteditable=""], [contenteditable="true"]')]
+  .filter((e) => !(e.tagName === 'INPUT' && /^(checkbox|radio|button|submit|reset|hidden|range|file|color|image)$/i.test(e.type)) && !e.disabled && !e.readOnly)
+  .map((e) => e.getBoundingClientRect()).filter((r) => r.width > 4 && r.height > 4)
+  .map((r) => ({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) }))`;
+
+/**
+ * Where a person could type in the checked tab, frames included, in the picture's own pixels: so the reader on a
+ * phone can open its keyboard when one of them is tapped. Empty when there is nowhere, or the check is over.
+ */
+export async function checkFields(id: string): Promise<CheckField[]> {
+  const c = checks.get(id);
+  if (!c) return [];
+  const out: CheckField[] = [];
+  for (const frame of c.page.frames().slice(0, 12)) {
+    try {
+      let dx = 0, dy = 0;
+      if (frame !== c.page.mainFrame()) {
+        const box = await (await frame.frameElement()).boundingBox();
+        if (!box) continue; // a frame that is not drawn
+        dx = box.x; dy = box.y;
+      }
+      for (const r of (await frame.evaluate(FIELDS)) as CheckField[]) out.push({ x: Math.round(r.x + dx), y: Math.round(r.y + dy), width: r.width, height: r.height });
+    } catch { /* a frame that went away */ }
+  }
+  return out.slice(0, 40);
 }
 
 /** A tap or typing from the person, played in the checked tab. False when that check is over. */

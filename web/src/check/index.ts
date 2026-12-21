@@ -5,10 +5,10 @@
  * server carries on loading the article and this goes away.
  */
 import './check.css';
-import { DEFAULT_THEME, type CheckInput, type PendingCheck } from '../../../shared/contracts.ts';
+import { DEFAULT_THEME, type CheckField, type CheckInput, type PendingCheck } from '../../../shared/contracts.ts';
 import { deriveTheme } from '../view/theme.ts';
 import { h } from '../view/render.ts';
-import { tapPoint } from './tap.ts';
+import { onField, tapPoint } from './tap.ts';
 
 const ASK_EVERY_MS = 1000;
 /** Keys sent as keys; every other key that types a character is sent as that character. */
@@ -31,7 +31,9 @@ export function watchChecks(mount: HTMLElement, article: string): () => void {
     for (const k in tokens.vars) root.style.setProperty(k, tokens.vars[k]);
     const tab = h('img', { class: 'rd-check-tab', alt: `The check from ${check.host}. Tap it as you would the page itself.`, width: String(check.width), height: String(check.height), draggable: 'false' }) as HTMLImageElement;
     tab.style.maxWidth = `${check.width}px`;
-    // A phone shows its keyboard only for a field: this one is out of sight, and the button below puts the cursor in it.
+    // A phone shows its keyboard only for a field of this page: this one is out of sight. Tapping a field in the
+    // picture puts the cursor in it (below), so the keyboard comes up as it would on the page itself; the button is
+    // for a field the server did not find.
     const field = h('input', { class: 'rd-check-field', type: 'text', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', 'aria-label': 'Type into the check' }) as HTMLInputElement;
     const keyboard = h('button', { class: 'rd-check-keyboard', type: 'button' }, 'Keyboard');
     keyboard.addEventListener('click', () => field.focus({ preventScroll: true }));
@@ -44,11 +46,13 @@ export function watchChecks(mount: HTMLElement, article: string): () => void {
 
     // One picture after another, never two requests at once.
     let live = true, next = 0, last = '';
+    let fields: CheckField[] = [];
     const picture = async () => {
       if (!live) return;
       try {
         const r = await fetch(`/api/checks/${check.id}/picture`, { cache: 'no-store' });
         if (live && r.ok) {
+          try { fields = JSON.parse(r.headers.get('x-reader-fields') ?? '[]'); } catch { fields = []; }
           const url = URL.createObjectURL(await r.blob());
           tab.src = url;
           if (last) URL.revokeObjectURL(last);
@@ -77,7 +81,17 @@ export function watchChecks(mount: HTMLElement, article: string): () => void {
       tab.setPointerCapture(e.pointerId); // a drag that leaves the picture is still this drag
       queue({ type: 'down', ...at(e) });
     });
-    const lift = (e: PointerEvent) => { if (tab.hasPointerCapture(e.pointerId)) queue({ type: 'up', ...at(e) }); };
+    const lift = (e: PointerEvent) => {
+      if (!tab.hasPointerCapture(e.pointerId)) return;
+      const p = at(e);
+      queue({ type: 'up', ...p });
+      // A finger lifted on a text field: the keyboard opens (a phone allows that only here, while the touch is being
+      // handled). Lifted anywhere else, it closes.
+      if (e.type === 'pointerup' && e.pointerType !== 'mouse') {
+        if (onField(fields, p)) field.focus({ preventScroll: true });
+        else field.blur();
+      }
+    };
     tab.addEventListener('pointerup', lift);
     tab.addEventListener('pointercancel', lift);
     // Typing goes to the tab wherever the cursor is in it, as on the page itself: no field to type into here.
