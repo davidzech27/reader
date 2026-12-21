@@ -180,10 +180,15 @@ export async function checkInput(id: string, input: CheckInput): Promise<boolean
   const c = checks.get(id);
   if (!c) return false;
   try {
-    if (input.type === 'tap') {
+    if (input.type === 'tap' || input.type === 'move' || input.type === 'down' || input.type === 'up') {
       const x = Math.min(c.info.width, Math.max(0, Number(input.x))), y = Math.min(c.info.height, Math.max(0, Number(input.y)));
       if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
-      await c.page.mouse.click(x, y);
+      if (input.type === 'tap') await c.page.mouse.click(x, y);
+      else {
+        await c.page.mouse.move(x, y);
+        if (input.type === 'down') await c.page.mouse.down();
+        if (input.type === 'up') await c.page.mouse.up();
+      }
     } else if (input.type === 'text') {
       await c.page.keyboard.type(String(input.text).slice(0, 200));
     } else if (input.type === 'key' && ['Enter', 'Backspace', 'Tab'].includes(input.key)) {

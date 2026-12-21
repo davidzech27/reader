@@ -672,7 +672,8 @@ async function e2e(): Promise<void> {
       eq('input that is not a tap, text or a key is refused', [(await post(c!.id, { type: 'eval', code: '1' })).status, (await post(c!.id, 'x')).status], [404, 400]);
       // The person taps the middle of the button, on a picture drawn at half size.
       const tap = tapPoint(c!, { left: 20, top: 50, width: 210, height: 320 }, 20 + 105, 50 + 100);
-      eq('the tap is played in the tab', (await post(c!.id, { type: 'tap', ...tap })).status, 204);
+      // …as a pointer does it: moved there, pressed, released.
+      eq('the pointer is played in the tab: moved, pressed, released', [(await post(c!.id, { type: 'move', x: 5, y: 5 })).status, (await post(c!.id, { type: 'move', ...tap })).status, (await post(c!.id, { type: 'down', ...tap })).status, (await post(c!.id, { type: 'up', ...tap })).status], [204, 204, 204, 204]);
       const r = await loading;
       eq('once the person is through, the article loads', [r.status, r.headers.get('x-reader-source'), ((await r.json()) as ReaderDocument).title], [200, 'browser', "The Keeper's Journal"]);
       eq('and the check is over', [await pending(), (await app.request(`/api/checks/${c!.id}/picture`)).status, (await post(c!.id, { type: 'tap', x: 1, y: 1 })).status], [[], 404, 404]);

@@ -164,7 +164,7 @@ export interface ApiError {
 
 /**
  * Bot checks ("are you human"). A site may put one in front of a page; only a person passes it. While /api/extract
- * is waiting on one, the reader shows pictures of the checked browser tab and sends the person's taps and typing.
+ * is waiting on one, the reader shows pictures of the checked browser tab and sends the person's pointer and typing.
  *
  * GET  /api/checks               ->  { checks: PendingCheck[] }   checks waiting for a person right now
  * GET  /api/checks/:id/picture   ->  image/jpeg, the tab as it looks now (404 once the check is over)
@@ -180,6 +180,8 @@ export interface PendingCheck {
 }
 export type CheckInput =
   | { type: 'tap'; x: number; y: number }
+  /** The pointer as the person moves it: every movement, and each press and release (so drags work too). */
+  | { type: 'move' | 'down' | 'up'; x: number; y: number }
   | { type: 'text'; text: string }
   | { type: 'key'; key: 'Enter' | 'Backspace' | 'Tab' };
 

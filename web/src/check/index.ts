@@ -1,7 +1,7 @@
 /**
  * Bot checks. A site may answer the reader's browser with an "are you human" page; only a person passes those.
  * While an article is loading this asks the server whether a check is waiting, and if one is, shows the checked
- * tab here: pictures of it, a few a second, with taps and typing sent back to it. When the check is passed the
+ * tab here: pictures of it, a few a second, with the pointer and typing sent back to it. When the check is passed the
  * server carries on loading the article and this goes away.
  */
 import './check.css';
@@ -11,7 +11,7 @@ import { h } from '../view/render.ts';
 import { tapPoint } from './tap.ts';
 
 const ASK_EVERY_MS = 1000;
-const PICTURE_EVERY_MS = 350;
+const PICTURE_EVERY_MS = 200;
 
 /** Watch for checks until the returned function is called (when the article has loaded, or failed). */
 export function watchChecks(mount: HTMLElement): () => void {
@@ -57,11 +57,27 @@ export function watchChecks(mount: HTMLElement): () => void {
     };
     void picture();
 
-    tab.addEventListener('click', async (e) => {
-      tab.classList.add('is-sending');
-      await send(check.id, { type: 'tap', ...tapPoint(check, tab.getBoundingClientRect(), e.clientX, e.clientY) });
-      tab.classList.remove('is-sending');
+    // The pointer is the person's own, relayed as it happens: every movement, each press and release, in order.
+    // Movements that pile up while one is on its way are folded into the latest position.
+    let chain: Promise<unknown> = Promise.resolve();
+    let moving: { x: number; y: number } | null = null;
+    const at = (e: PointerEvent) => tapPoint(check, tab.getBoundingClientRect(), e.clientX, e.clientY);
+    const queue = (input: CheckInput) => { chain = chain.then(() => send(check.id, input)); };
+    const move = (e: PointerEvent) => {
+      const p = at(e);
+      if (moving) { moving.x = p.x; moving.y = p.y; return; }
+      const m = (moving = p);
+      chain = chain.then(() => { moving = null; return send(check.id, { type: 'move', ...m }); });
+    };
+    tab.addEventListener('pointermove', move);
+    tab.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      tab.setPointerCapture(e.pointerId); // a drag that leaves the picture is still this drag
+      queue({ type: 'down', ...at(e) });
     });
+    const lift = (e: PointerEvent) => { if (tab.hasPointerCapture(e.pointerId)) queue({ type: 'up', ...at(e) }); };
+    tab.addEventListener('pointerup', lift);
+    tab.addEventListener('pointercancel', lift);
     // What is typed goes straight to the tab; the field itself stays empty.
     type.addEventListener('input', () => {
       const text = type.value;
