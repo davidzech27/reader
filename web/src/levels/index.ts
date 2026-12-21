@@ -186,8 +186,10 @@ export function createLevelIndicator() {
      * share: this level's length as a fraction of the full text. target: a level being written.
      * The pill stays up while something is being written; otherwise it shows for a moment and goes (the outline
      * card says which level is showing, and that the shorter ones are not the author's wording).
+     * quiet: news the reader did not ask for (a length written ahead of time) — it does not bring the pill up.
      */
-    set(level: number, opts: { count: number; more: boolean; share?: number; target?: number; progress?: number | null; error?: string; note?: string }): void {
+    set(level: number, opts: { count: number; more: boolean; share?: number; target?: number; progress?: number | null; error?: string; note?: string; quiet?: boolean }): void {
+      if (opts.quiet && !el.classList.contains('is-on')) return; // nothing the reader asked for: stay out of sight
       clearTimeout(timer);
       const busy = opts.target != null && opts.target !== level;
       const at = busy ? opts.target! : level;

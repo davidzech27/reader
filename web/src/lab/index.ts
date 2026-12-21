@@ -18,7 +18,7 @@ export interface LabSettings {
   /** Tap a word twice to read from it. */
   doubleTap: boolean;
   /** Outline card: 'hold' = the voice follows on release; 'look' = only the page moves, a button moves the voice. */
-  peek: 'hold' | 'look';
+  peek: 'hold' | 'look' | 'off';
   /** The voice waits while the outline card is pressed. */
   peekPause: boolean;
   /** Narrow screens: the card thins to its marks while pressed. */
@@ -104,7 +104,7 @@ const ROWS: Row[] = [
   { key: 'edgeSpeed', kind: 'range', label: 'Fastest edge scrolling', min: 200, max: 2400, step: 100, unit: 'px/s' },
   { key: 'doubleTap', kind: 'toggle', label: 'Double-tap a word to read from it' },
   { group: 'Outline card' },
-  { key: 'peek', kind: 'choice', label: 'Choosing a section or length', hint: 'Hold to look: the voice follows when you let go. Look freely: only the page moves; “Read from here” moves the voice.', options: [['hold', 'hold to look'], ['look', 'look freely']] },
+  { key: 'peek', kind: 'choice', label: 'Choosing a section or length', hint: 'Hold to look: the page shows what is under your finger and the voice follows when you let go. Look freely: only the page moves; “Read from here” moves the voice. No look: the page stays put until you let go.', options: [['hold', 'hold to look'], ['look', 'look freely'], ['off', 'no look']] },
   { key: 'peekPause', kind: 'toggle', label: 'Voice waits while the card is pressed' },
   { key: 'shrink', kind: 'toggle', label: 'Card thins while pressed', hint: 'Narrow screens only.' },
   { key: 'preload', kind: 'toggle', label: 'Write every length on opening', hint: 'All the shorter versions and their outlines are ready before you ask. Costs a few Claude calls per new article.' },

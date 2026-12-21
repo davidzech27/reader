@@ -238,7 +238,7 @@ function open(full: ReaderDocument) {
   }
 
   /** Bring the pill and the outline card's switch up to date. */
-  function mark(extra: { target?: number; progress?: number | null; error?: string; note?: string } = {}): void {
+  function mark(extra: { target?: number; progress?: number | null; error?: string; note?: string; quiet?: boolean } = {}): void {
     indicator.set(voiceLvl, { count: levels.length, more: more(), share: share(voiceLvl), ...extra });
     for (const l of levelSubs) l();
     markHere();
@@ -264,7 +264,7 @@ function open(full: ReaderDocument) {
       if (!built.words.length) throw new Error('The shorter version came back empty.');
       if (t > 1 && built.words.length >= levels[t - 1].words.length) { ended = true; return; }
       levels.push(built);
-    })().finally(() => { fetching = null; if (wanted === voiceLvl) mark(); else for (const l of levelSubs) l(); });
+    })().finally(() => { fetching = null; if (wanted === voiceLvl) mark({ quiet: true }); else for (const l of levelSubs) l(); });
   }
 
   /** dir 1: one level shorter. dir -1: one level fuller. */

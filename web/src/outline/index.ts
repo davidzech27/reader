@@ -79,6 +79,11 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   nav.setAttribute('aria-label', 'Outline');
   const ticks = document.createElement('div');
   ticks.className = 'ol-ticks';
+  // How far the voice has got, as a line down the side of the ticks that fills from the top.
+  const rail = document.createElement('span');
+  rail.className = 'ol-rail';
+  const railFill = rail.appendChild(document.createElement('b'));
+  ticks.appendChild(rail);
   const panel = document.createElement('div');
   panel.className = 'ol-panel';
   const label = document.createElement('div');
@@ -157,7 +162,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     }
     placePill();
     // A level the finger is waiting on has arrived: show it.
-    if (drag?.live && active?.kind === 'level' && active.i < s.labels.length && s.at !== active.i) { drag.peeked = true; levels.peek(active.i); }
+    if (drag?.live && !noPeek() && active?.kind === 'level' && active.i < s.labels.length && s.at !== active.i) { drag.peeked = true; levels.peek(active.i); }
   }
   /**
    * Put the raised pill behind the length being looked at: the one under the finger during a press, otherwise the one
@@ -185,7 +190,8 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     for (const w of next.words) if (!firstWord.has(w.blockId)) firstWord.set(w.blockId, w.index);
     items = []; now = -1;
     if (active?.kind === 'row') active = null;
-    ticks.replaceChildren(); list.replaceChildren();
+    ticks.replaceChildren(rail); list.replaceChildren();
+    railFill.style.height = '0px';
     nav.classList.remove('is-error');
     label.textContent = '';
     if (drag?.live) next.view.setInteractionMode('scrubbing'); // a press is under way: this page is a peek too
@@ -233,9 +239,21 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     repin();
   }
 
+  /** Fill the rail down to where the voice is: at a tick when its section starts, part-way to the next as it is read. */
+  function drawRail(i: number, wordIndex: number): void {
+    if (!items.length || !page) return;
+    const mid = (k: number) => items[k].tick.offsetTop + items[k].tick.offsetHeight / 2 - rail.offsetTop;
+    const from = i < 0 ? 0 : mid(i), to = i + 1 < items.length ? mid(i + 1) : rail.offsetHeight;
+    const a = i < 0 ? 0 : items[i].word, b = i + 1 < items.length ? items[i + 1].word : page.words.length;
+    const f = b > a ? Math.min(1, Math.max(0, (wordIndex - a) / (b - a))) : 0;
+    const ended = player.getState().status === 'ended';
+    railFill.style.height = `${(ended ? rail.offsetHeight : from + (to - from) * f).toFixed(1)}px`;
+  }
+
   function markNow(wordIndex: number): void {
     let i = -1;
     while (i + 1 < items.length && items[i + 1].word <= wordIndex) i++;
+    drawRail(i, wordIndex);
     if (i === now) return;
     if (now >= 0 && items[now]) { items[now].tick.classList.remove('is-now'); items[now].row.classList.remove('is-now'); }
     now = i;
@@ -256,12 +274,12 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       const r = it.row.getBoundingClientRect();
       chip.textContent = it.entry.title;
       chip.style.top = `${r.top + r.height / 2 - nav.getBoundingClientRect().top}px`;
-      if (page) {
+      if (page && !noPeek()) {
         const { scroller, article } = page.view;
         const el = article.querySelector<HTMLElement>(`[data-block="${CSS.escape(it.entry.blockId)}"]`);
         if (el) scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight * HEAD_AT;
       }
-    } else if (t?.kind === 'level' && levels) {
+    } else if (t?.kind === 'level' && levels && !noPeek()) {
       if (drag) drag.peeked = true;
       levels.peek(t.i); // rebuilds the list for that level (or starts writing it)
     }
@@ -297,12 +315,16 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   /* ── press / slide / release ── */
   let drag: { id: number; x: number; y: number; touch: boolean; live: boolean; peeked: boolean; startScroll: number; timer: number; resume: boolean } | null = null;
 
+  /** Lab: "no look" — a press on the card shows nothing on the page; letting go chooses. */
+  const noPeek = () => lab.get().peek === 'off';
+
   function begin(): void {
     if (!drag || drag.live) return;
     drag.live = true;
     pin();
-    page?.view.setInteractionMode('scrubbing'); // the page stops following the voice while it is being looked around
     nav.classList.add('is-scrubbing');
+    if (noPeek()) return; // the page keeps following the voice; the press only chooses
+    page?.view.setInteractionMode('scrubbing'); // the page stops following the voice while it is being looked around
     nav.classList.toggle('is-thin', lab.get().shrink);
     const st = player.getState().status;
     if (lab.get().peekPause && (st === 'playing' || st === 'loading')) { drag.resume = true; player.pause(); }
@@ -330,11 +352,12 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       if (page?.view.stay) page.view.stay(); else page?.view.setInteractionMode('idle');
       levels?.stay?.();
     } else {
-      page?.view.setInteractionMode('idle');
+      if (!noPeek()) page?.view.setInteractionMode('idle');
+      nav.classList.remove('is-thin');
       if (target?.kind === 'row') go(target.i);
       else if (target?.kind === 'level' && levels) levels.pick(target.i);
       else if (d.peeked && levels) levels.cancel();
-      else if (page) page.view.scroller.scrollTop = d.startScroll;
+      else if (page && !noPeek()) page.view.scroller.scrollTop = d.startScroll;
     }
     if (d.resume) player.play();
     drawLevels();

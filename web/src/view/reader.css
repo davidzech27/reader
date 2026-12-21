@@ -334,6 +334,8 @@
   transition: transform 0.4s linear;
 }
 [dir="rtl"] .rd-progress > i { transform-origin: 100% 50%; }
+/* Once the outline's ticks are there, progress is shown beside them instead (the bar stays for screen readers). */
+.rd-root:has(.ol-ticks > i) .rd-progress { opacity: 0; }
 
 .rd-glass {
   background: var(--rd-float);

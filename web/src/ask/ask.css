@@ -7,7 +7,7 @@
   display: grid; place-items: center;
   --ask-orange: #D97757; --ask-ivory: #FAF9F5;
   color: var(--ask-orange); background: var(--ask-ivory);
-  border: 1px solid color-mix(in srgb, var(--ask-orange) 22%, var(--ask-ivory));
+  border: 0;
   box-shadow: 0 4px 16px var(--rd-shadow);
   text-decoration: none; cursor: pointer;
   touch-action: none;

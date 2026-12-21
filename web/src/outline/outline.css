@@ -43,6 +43,13 @@
   background: var(--rd-muted);
   transition: background-color 0.25s cubic-bezier(0.19, 1, 0.22, 1);
 }
+/* Reading progress: a hairline down the right of the ticks, dark as far as the voice has got. */
+.ol-ticks { position: relative; }
+.ol-rail {
+  position: absolute; right: 3px; top: 6px; bottom: 6px; width: 1.5px; border-radius: 1px;
+  background: var(--rd-hairline); pointer-events: none;
+}
+.ol-rail > b { display: block; width: 100%; height: 0; border-radius: 1px; background: var(--rd-text); transition: height 0.4s linear; }
 .ol-ticks > i.l2::before { width: 10px; background: var(--ol-faint); }
 .ol-ticks > i.l3::before { width: 8px; background: var(--ol-faint); }
 .ol-ticks > i.is-now::before { background: var(--rd-text); }
@@ -122,6 +129,7 @@
 @media (max-width: 720px) {
   .ol { padding-right: calc(var(--rd-safe-r) + 2px); }
   .ol-ticks { width: 17px; padding: 6px 4px; }
+  .ol-rail { right: 0.5px; }
   .ol-ticks > i { width: 9px; flex-basis: 11px; }
   .ol-ticks > i.l2::before { width: 7px; }
   .ol-ticks > i.l3::before { width: 5px; }
