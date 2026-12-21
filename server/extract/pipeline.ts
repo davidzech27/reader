@@ -1,8 +1,9 @@
 /**
  * URL -> ReaderDocument.
  *
- *   1. The page is opened in headless Chromium (see browser.ts), its rendered DOM is
- *      read back, and Readability + block conversion run on that.
+ *   1. The page is opened in the kept-open Chromium (see browser.ts), its rendered DOM is
+ *      read back, and Readability + block conversion run on that. A page that is only a wrapper around one big
+ *      frame (old framesets, hosts that show a document inside a sandboxed frame) is read from that frame.
  *   2. Theme: measured in that same tab on the real article elements, cached per origin + styling
  *      fingerprint so later articles built from the same template skip the measurement.
  *   3. If the browser is not available, fall back to a plain HTTP fetch with the default theme, so the app still
@@ -22,11 +23,11 @@ import {
 import type { Snapshot } from './archive.ts';
 import { assetRewriter, extractArticle } from './blocks.ts';
 import type { ExtractedArticle } from './blocks.ts';
-import { BrowserError, canShowWindow, withPage } from './browser.ts';
-import type { PageOptions } from './browser.ts';
+import { BrowserError, withPage } from './browser.ts';
+import type { PageSession } from './browser.ts';
 import { fetchPage } from './fetchPage.ts';
 import type { FetchedPage } from './fetchPage.ts';
-import { assertPublicHost, Cancelled, parseTarget, ReaderError } from './net.ts';
+import { assertPublicHost, Cancelled, Challenged, parseTarget, ReaderError } from './net.ts';
 import { decide } from './routes.ts';
 import type { Prefer, RouteName, RouteState } from './routes.ts';
 import { fallbackTheme, measureTheme, themeProbes } from './theme.ts';
@@ -118,12 +119,11 @@ export function extractArchived(html: string, snap: Snapshot, target: URL, pageU
  */
 interface LoadOptions {
   via?: Snapshot;
-  how?: PageOptions['via'];
   /** Stops the load (another route won); it then rejects with Cancelled. */
   signal?: AbortSignal;
 }
 
-async function load(target: URL, timings: Record<string, number>, { via, how, signal }: LoadOptions = {}): Promise<Result> {
+async function load(target: URL, timings: Record<string, number>, { via, signal }: LoadOptions = {}): Promise<Result> {
   const clock = () => {
     const t = performance.now();
     return (name: string) => (timings[name] = Math.round(performance.now() - t));
@@ -140,7 +140,7 @@ async function load(target: URL, timings: Record<string, number>, { via, how, si
 
   let done = clock();
   try {
-    await withPage({ url: openUrl, via: how, signal }, async (s) => {
+    await withPage({ url: openUrl, signal }, async (s) => {
       // The archive's toolbar and stylesheets must be gone before the page is read or measured.
       // (archive.today is not measured at all, and its header carries the capture time: left as it is.)
       if (via?.source === 'wayback') await s.page.evaluate(stripChromeExpression('wayback')).catch(() => 0);
@@ -163,12 +163,34 @@ async function load(target: URL, timings: Record<string, number>, { via, how, si
       if (snap) ({ article, snap } = extractArchived(html, snap, target, tabUrl));
       else article = extractArticle(html, (finalUrl = tabUrl));
       done('extract');
+      // The page as it will be measured: itself, or the frame its text turned out to be in.
+      let measured: PageSession = s;
+      let measuredUrl = tabUrl;
+      let sheetHtml = html;
+      if (!snap && (!article || article.textChars < MIN_CHARS)) {
+        // No article on the page itself. If it is a wrapper around one big frame, the article is that frame's document.
+        done = clock();
+        const frame = await s.mainFrame();
+        const frameUrl = frame ? await frame.url() : '';
+        if (frame && /^https?:/i.test(frameUrl)) {
+          await assertPublicHost(parseTarget(frameUrl));
+          const inner = await frame.content();
+          const found = extractArticle(inner, frameUrl);
+          if (found && found.textChars >= MIN_CHARS) {
+            article = found;
+            measured = { ...s, page: frame };
+            measuredUrl = frameUrl;
+            sheetHtml = inner;
+          }
+        }
+        done('frame');
+      }
       if (!article || article.textChars < MIN_CHARS) return;
       // archive.today re-inlines every style under its own wrapper: nothing measured there can be trusted.
       if (snap?.source === 'archive.today') return;
 
       const origin = new URL(snap ? snap.original : finalUrl).origin;
-      tKey = themeKey(snap ? `${snap.source}:${origin}` : origin, html);
+      tKey = themeKey(snap ? `${snap.source}:${origin}` : measuredUrl === tabUrl ? origin : new URL(measuredUrl).origin, sheetHtml);
       const cached = themeCache.get(tKey);
       if (cached && cached.expires > Date.now()) {
         theme = cached.theme;
@@ -178,8 +200,8 @@ async function load(target: URL, timings: Record<string, number>, { via, how, si
       done = clock();
       try {
         const s0 = snap;
-        const proxy = s0 ? assetRewriter(waybackOrigin()) : assetRewriter(finalUrl);
-        theme = await measureTheme(s, themeProbes(article.blocks, article.title), tabUrl, s0 ? (abs) => proxy(archivedAssetUrl(abs, s0)) : proxy);
+        const proxy = s0 ? assetRewriter(waybackOrigin()) : assetRewriter(measuredUrl === tabUrl ? finalUrl : measuredUrl);
+        theme = await measureTheme(measured, themeProbes(article.blocks, article.title), measuredUrl, s0 ? (abs) => proxy(archivedAssetUrl(abs, s0)) : proxy);
         themeSource = 'measured';
       } catch (e: any) {
         console.warn(`[extract] theme measurement failed for ${origin}: ${e?.message ?? e}`);
@@ -189,7 +211,7 @@ async function load(target: URL, timings: Record<string, number>, { via, how, si
   } catch (e: any) {
     if (signal?.aborted) throw new Cancelled(); // whatever the closed tab threw, and no second try without the browser
     if (e instanceof ReaderError) throw e;
-    if (e instanceof BrowserError && e.reason === 'challenge') throw e; // the caller decides who gets to pass the check
+    if (e instanceof BrowserError && e.reason === 'challenge') throw new Challenged(new URL(openUrl).host); // a person was asked, and did not pass it
     // Chromium missing or the page failed to load: plain fetch still serves simple public pages.
     if (!warned || !(e instanceof BrowserError) || e.reason === 'failed') console.warn(`[extract] the browser could not load ${openUrl}: ${e?.message ?? e} — falling back to a direct fetch`);
     warned = true;
@@ -338,19 +360,15 @@ async function run(target: URL, prefer: Prefer = 'archive'): Promise<Result> {
 
   /** A Wayback capture of the page, for the look of an archive.today copy. */
   let wb: Snapshot | undefined;
-  /** archive.today asked for a human check. No window is opened for it while another route may still have the page. */
-  let challenged = false;
-  const today = archiveTodayLookup(target.href);
 
   if (prefer !== 'archive-only') start('live', () => load(target, timings.live, { signal: stop.signal }));
   if ((noArchive.get(key) ?? 0) > Date.now()) {
     routes.wayback = routes['archive.today'] = { status: 'failed' }; // both said no a moment ago
   } else {
     start('wayback', () => viaWayback(target, timings.wayback, stop.signal, (snap) => (wb ??= snap)));
-    start('archive.today', () => load(target, timings['archive.today'], { via: today, how: 'profile', signal: stop.signal }).catch((e: any) => {
-      if (e instanceof BrowserError && e.reason === 'challenge') challenged = true;
-      else if (!(e instanceof ReaderError) && !(e instanceof Cancelled)) console.warn(`[extract] archive.today copy of ${target.href} failed: ${e?.message ?? e}`);
-      return null;
+    start('archive.today', () => load(target, timings['archive.today'], { via: archiveTodayLookup(target.href), signal: stop.signal }).catch((e: any) => {
+      if (!(e instanceof ReaderError) && !(e instanceof Cancelled)) console.warn(`[extract] archive.today copy of ${target.href} failed: ${e?.message ?? e}`);
+      throw e;
     }));
   }
 
@@ -362,10 +380,11 @@ async function run(target: URL, prefer: Prefer = 'archive'): Promise<Result> {
     decision = decide(prefer, routes, patienceOver);
   }
   clearTimeout(patience);
-  // Both archives answered, and neither has the page: they are not asked again for a while. (An unpassed human
-  // check is not an answer.)
-  const noCopy = (['wayback', 'archive.today'] as const).every((n) => routes[n]?.status === 'failed' && !((routes[n] as any).error instanceof Cancelled));
-  if (noCopy && !challenged) {
+  // Both archives answered, and neither has the page: they are not asked again for a while. (A bot check that
+  // nobody passed is not an answer.)
+  const failure = (n: RouteName) => (routes[n]?.status === 'failed' ? (routes[n] as { error?: unknown }).error : undefined);
+  const unanswered = (n: RouteName) => routes[n]?.status !== 'failed' || failure(n) instanceof Cancelled || failure(n) instanceof Challenged;
+  if (!unanswered('wayback') && !unanswered('archive.today')) {
     if (noArchive.size > 500) noArchive.clear();
     noArchive.set(key, Date.now() + NO_ARCHIVE_TTL_MS);
   }
@@ -377,23 +396,10 @@ async function run(target: URL, prefer: Prefer = 'archive'): Promise<Result> {
     return decision.win === 'archive.today' ? dressToday(won, wb) : won;
   }
 
-  const liveError = routes.live?.status === 'failed' ? routes.live.error : undefined;
-  const archivesCouldHelp = prefer === 'archive-only' || !!archivable(liveError);
-  let check = '';
-  if (challenged && archivesCouldHelp) {
-    // archive.today wants a human, and nothing else has the page, so now it is worth it: a window on this machine
-    // for the person to pass the check themselves (remembered afterwards).
-    if (canShowWindow()) {
-      const r = await load(target, timings['archive.today'], { via: today, how: 'human' }).catch((e: any) => (console.warn(`[extract] archive.today copy of ${target.href} failed: ${e?.message ?? e}`), null));
-      if (r) return dressToday(r, wb);
-      check = ' archive.today asked for a human check that nobody passed: open the page again at the computer running Reader and pass it in the window that appears.';
-    } else {
-      console.warn(`[extract] archive.today is asking for a human check and there is no screen to show it on`);
-      check = ' archive.today asked for a human check, and the computer running Reader has no screen to show it on.';
-    }
-  }
+  const liveError = failure('live');
+  const check = failure('archive.today') instanceof Challenged ? ' archive.today asked for a human check that nobody passed.' : '';
   if (prefer === 'archive-only') throw new ReaderError('not_article', `No archived copy of this page could be loaded${check && `.${check}`}`);
-  if (liveError instanceof ReaderError && archivesCouldHelp) throw new ReaderError(liveError.code, `${liveError.message.replace(/\.? For more information.*$/, '')}. No archived copy could be loaded either.${check}`);
+  if (liveError instanceof ReaderError && archivable(liveError)) throw new ReaderError(liveError.code, `${liveError.message.replace(/\.? For more information.*$/, '')}. No archived copy could be loaded either.${check}`);
   throw liveError;
 }
 

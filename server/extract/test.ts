@@ -5,7 +5,8 @@
  *                                       page loading through headless Chromium, theme, asset proxy, cache.
  *                                       Needs Chromium (`bunx playwright install chromium`, or CHROMIUM_PATH).
  */
-import { createReadStream, readFileSync, statSync } from 'node:fs';
+import { createReadStream, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, extname, join, normalize } from 'node:path';
@@ -458,6 +459,7 @@ async function e2e(): Promise<void> {
 
   process.env.EXTRACT_RPM = '1000'; // this run makes more requests than one reader would in a minute
   process.env.READER_DB = ':memory:'; // saved articles and history stay out of the real database
+  process.env.READER_PROFILE = mkdtempSync(join(tmpdir(), 'reader-profile-')); // and the browser's cookies out of the real profile
   const { app } = await import('../index.ts');
   const { clearCaches } = await import('./pipeline.ts');
   const { closeBrowser } = await import('./browser.ts');

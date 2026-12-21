@@ -1,28 +1,30 @@
 /**
- * Pages are loaded in a headless Chromium (Playwright) that the server starts itself: scripts run, so
- * client-rendered pages work, and the site's real colours and fonts can be measured. There are no logins:
- * every page is read as a signed-out visitor.
+ * Pages are loaded in a Chromium (Playwright) that the server starts once and keeps open: one browser with a
+ * profile kept on disk (data/browser-profile), one tab per page. Scripts run, so client-rendered pages work, and
+ * the site's real colours and fonts can be measured. There are no logins: nothing is ever typed into a page except
+ * by the person passing a bot check (below).
  *
- * Chromium never talks to the network itself. Every request is intercepted and answered by the server through
- * safeFetch(), so the private-address guard, the redirect re-validation and any HTTPS proxy from the
- * environment apply to browser traffic exactly as they do to a plain fetch. As a backstop the browser is
- * launched with a dead proxy, so anything that escapes interception (WebSocket, WebRTC…) fails.
+ * Chromium makes its own connections, so sites see an ordinary browser and the profile's cookies; but it can only
+ * reach the network through guard.ts, which refuses private addresses on every connection (redirects, frames and
+ * web sockets included). Images, media and fonts are never fetched; frames only when asked for.
+ *
+ * Bot checks ("are you human") are for a person to pass, never for this code. When a page shows one, the load waits
+ * and the check is offered through pendingChecks / checkPicture / checkInput: the reader's own page shows pictures
+ * of the tab and sends the person's taps and typing back. Once passed, the profile remembers it.
  *
  * Setup: `bunx playwright install chromium` once. CHROMIUM_PATH points at another Chromium/Chrome binary.
- *
- * archive.today puts a "are you human" check in front of automated browsers, so it is handled differently:
- *   via 'profile'  a browser with a profile kept on disk (data/browser-profile), talking to the network directly.
- *                  Once the check has been passed its cookie is remembered, so later pages load straight away.
- *                  If the check comes up, the load fails with reason 'challenge'.
- *   via 'human'    the same profile in a visible window on this machine: the person passes the check themselves,
- *                  and the page is read once it is through.
+ * READER_BROWSER=window runs it with a real window instead of headless (some checks only pass that way).
+ * READER_PROFILE moves the profile.
  */
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { BROWSER_UA, Cancelled, readCapped, safeFetch } from './net.ts';
+import { startGuard } from './guard.ts';
+import type { Guard } from './guard.ts';
+import { BROWSER_UA, Cancelled } from './net.ts';
 
 export interface CapturedSheet { url: string; text: string }
 
-/** The slice of a browser page the extraction code uses. */
+/** The slice of a browser page (or of one frame in it) the extraction code uses. */
 export interface ReaderPage {
   /** Evaluate a JavaScript expression (JSON-serialisable result) in the page. */
   evaluate(expression: string): Promise<any>;
@@ -36,13 +38,16 @@ export interface PageSession {
   page: ReaderPage;
   /** Stylesheets the page loaded (final URL + text), for static @font-face parsing. */
   loadSheets(): Promise<CapturedSheet[]>;
+  /**
+   * For a page that is only a wrapper: loads it again with its frames, and returns the document of the frame that
+   * fills most of it (going further in while that one is a wrapper too). Null when no frame does.
+   */
+  mainFrame(): Promise<ReaderPage | null>;
 }
 
 export interface PageOptions {
   url: string;
   timeoutMs?: number;
-  /** How to load it (see the top of this file). Default: the intercepted headless browser. */
-  via?: 'profile' | 'human';
   /** Stops the load: the tab is closed, its requests are dropped, and the call rejects. */
   signal?: AbortSignal;
 }
@@ -51,39 +56,57 @@ export class BrowserError extends Error {
   constructor(message: string, readonly reason: 'not_installed' | 'failed' | 'challenge') { super(message); }
 }
 
-const MAX_PAGES = 2; // at most two articles load at once
+const MAX_PAGES = 4; // the three routes to one article, and a theme measurement
 const MAX_REQUESTS = 250;
-const MAX_MAIN_BYTES = 6 * 1024 * 1024;
-const MAX_SUBRESOURCE_BYTES = 4 * 1024 * 1024;
 const MAX_SHEETS = 24;
+const MAX_SHEET_BYTES = 4 * 1024 * 1024;
 /** What a page needs to render its text and styling. Images, media and fonts are never fetched here. */
 const ALLOWED = new Set(['document', 'stylesheet', 'script', 'xhr', 'fetch']);
+const VIEWPORT = { width: 1280, height: 900 };
+/** While a person is passing a check: small enough to read on a phone. */
+const CHECK_VIEWPORT = { width: 420, height: 640 };
 
-let browserPromise: Promise<any> | null = null;
+const profileDir = () => process.env.READER_PROFILE || path.join(import.meta.dirname, '../../data/browser-profile');
+const windowed = () => process.env.READER_BROWSER === 'window';
 
-function getBrowser(): Promise<any> {
-  if (!browserPromise) {
-    browserPromise = (async () => {
+interface Session { context: any; guard: Guard }
+let sessionPromise: Promise<Session> | null = null;
+
+function getSession(): Promise<Session> {
+  if (!sessionPromise) {
+    sessionPromise = (async () => {
       let chromium: any;
       try { ({ chromium } = await import('playwright')); }
       catch { throw new BrowserError('The "playwright" package is not installed. Run `bun install`.', 'not_installed'); }
+      const guard = await startGuard();
       try {
-        const browser = await chromium.launch({
-          executablePath: process.env.CHROMIUM_PATH || undefined,
-          proxy: { server: 'http://127.0.0.1:9', bypass: '<-loopback>' },
+        const context = await chromium.launchPersistentContext(profileDir(), {
+          headless: !windowed(),
+          // The full browser in both cases (not the cut-down headless shell), so the profile behaves the same in each.
+          ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : { channel: 'chromium' }),
+          proxy: { server: `http://127.0.0.1:${guard.port}`, bypass: '<-loopback>' },
+          // Nothing may leave except through the guard.
+          args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
+          // With a window it says what it is. Headless, its own name would be "HeadlessChrome".
+          ...(windowed() ? {} : { userAgent: BROWSER_UA }),
+          viewport: VIEWPORT,
+          locale: 'en-US',
+          colorScheme: 'light',
+          serviceWorkers: 'block',
         });
-        browser.on('disconnected', () => { browserPromise = null; });
-        return browser;
+        context.on('close', () => { sessionPromise = null; guard.close().catch(() => {}); });
+        return { context, guard };
       } catch (e: any) {
+        await guard.close().catch(() => {});
         const msg = String(e?.message ?? e);
         throw /Executable doesn't exist|playwright install|ENOENT/i.test(msg)
           ? new BrowserError('Chromium is not installed. Run `bunx playwright install chromium` (or set CHROMIUM_PATH).', 'not_installed')
           : new BrowserError(msg.split('\n')[0], 'failed');
       }
     })();
-    browserPromise.catch(() => { browserPromise = null; });
+    sessionPromise.catch(() => { sessionPromise = null; });
   }
-  return browserPromise;
+  return sessionPromise;
 }
 
 let active = 0;
@@ -105,12 +128,12 @@ const release = () => { const next = waiters.shift(); if (next) next(); else act
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Wait until the page's text has stopped growing (client-rendered pages fill in after load). */
-async function settle(page: any, timeoutMs: number): Promise<void> {
+/** Wait until the text of a page (or frame) has stopped growing: client-rendered pages fill in after load. */
+async function settle(frame: any, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let lastLen = -1;
   while (Date.now() < deadline) {
-    const s = await page.evaluate('({ ready: document.readyState, len: document.body ? document.body.innerText.length : 0 })').catch(() => null);
+    const s = await frame.evaluate('({ ready: document.readyState, len: document.body ? document.body.innerText.length : 0 })').catch(() => null);
     if (s && s.ready === 'complete' && s.len > 0) {
       if (s.len === lastLen) return;
       lastLen = s.len;
@@ -119,195 +142,199 @@ async function settle(page: any, timeoutMs: number): Promise<void> {
   }
 }
 
-/* ── A browser with a kept profile, for sites that check for a human ── */
-const PROFILE_DIR = process.env.READER_PROFILE || path.join(import.meta.dirname, '../../data/browser-profile');
-const HUMAN_WAIT_MS = Number(process.env.READER_HUMAN_WAIT_MS) || 180_000;
+/* ───────────────────────── bot checks, passed by a person ───────────────────────── */
+
+const HUMAN_WAIT_MS = Number(process.env.READER_HUMAN_WAIT_MS) || 100_000;
 
 /** True while the page is showing a human check rather than content. A real article that merely mentions one is long. */
 const CHALLENGE = `(() => {
   const text = document.body ? document.body.innerText : '';
   const widget = document.querySelector('.g-recaptcha, #g-recaptcha, iframe[src*="recaptcha"], .h-captcha, iframe[src*="hcaptcha"], .cf-turnstile, iframe[src*="challenges.cloudflare.com"], #challenge-form, #cf-challenge-running');
   if (widget && text.length < 3000) return true;
-  return text.length < 1500 && /security check|not a robot|are you (a )?human|one more step|verify you are human|unusual traffic/i.test(document.title + ' ' + text);
+  return text.length < 1500 && /security check|security verification|not a robot|are you (a )?human|one more step|verify you are human|unusual traffic/i.test(document.title + ' ' + text);
 })()`;
 
-/** A visible window needs a screen: always there on macOS and Windows, not on a Linux server. */
-export function canShowWindow(): boolean {
-  return process.platform === 'darwin' || process.platform === 'win32' || !!process.env.DISPLAY || !!process.env.WAYLAND_DISPLAY;
+export interface PendingCheck {
+  id: string;
+  /** The site asking. */
+  host: string;
+  /** Size of the pictures, and the space checkInput's coordinates are in. */
+  width: number;
+  height: number;
+}
+export type CheckInput =
+  | { type: 'tap'; x: number; y: number }
+  | { type: 'text'; text: string }
+  | { type: 'key'; key: 'Enter' | 'Backspace' | 'Tab' };
+
+const checks = new Map<string, { info: PendingCheck; page: any }>();
+
+/** Checks a person could pass right now. */
+export function pendingChecks(): PendingCheck[] {
+  return [...checks.values()].map((c) => c.info);
 }
 
-// One Chromium at a time may hold the profile.
-let profileBusy: Promise<unknown> = Promise.resolve();
-
-function withProfilePage<T>(opts: PageOptions, fn: (s: PageSession) => Promise<T>): Promise<T> {
-  const visible = opts.via === 'human';
-  const run = async (): Promise<T> => {
-    if (opts.signal?.aborted) throw new Cancelled(); // cancelled while it waited for the profile
-    const { chromium } = await import('playwright');
-    let context: any;
-    const onAbort = () => { context?.close().catch(() => {}); };
-    opts.signal?.addEventListener('abort', onAbort, { once: true });
-    try {
-      context = await chromium.launchPersistentContext(PROFILE_DIR, {
-        headless: !visible,
-        // The full browser in both cases (not the cut-down headless shell), so the profile behaves the same in each.
-        ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : { channel: 'chromium' }),
-        userAgent: BROWSER_UA,
-        viewport: visible ? null : { width: 1280, height: 900 },
-        locale: 'en-US',
-        colorScheme: 'light',
-      });
-    } catch (e: any) {
-      const msg = String(e?.message ?? e);
-      opts.signal?.removeEventListener('abort', onAbort);
-      throw new BrowserError(/Executable doesn't exist|playwright install/i.test(msg) ? 'Chromium is not installed. Run `bunx playwright install chromium` (or set CHROMIUM_PATH).' : msg.split('\n')[0], 'failed');
-    }
-    try {
-      if (opts.signal?.aborted) throw new Cancelled();
-      const page = context.pages()[0] ?? (await context.newPage());
-      const host = new URL(opts.url).host;
-      await page.goto(opts.url, { waitUntil: 'load', timeout: opts.timeoutMs ?? 30_000 }).catch((e: any) => {
-        if (!/Timeout/i.test(String(e?.message))) throw new BrowserError(String(e?.message ?? e).split('\n')[0], 'failed');
-      });
-      await settle(page, 4000);
-      const challenged = () => page.evaluate(CHALLENGE).catch(() => true); // mid-navigation counts as "not through yet"
-      if (await challenged()) {
-        if (!visible) throw new BrowserError(`${host} is asking for a human check`, 'challenge');
-        console.log(`[browser] ${host} is asking for a human check: pass it in the browser window that just opened (waiting up to ${Math.round(HUMAN_WAIT_MS / 1000)} s)`);
-        await page.bringToFront().catch(() => {});
-        const deadline = Date.now() + HUMAN_WAIT_MS;
-        for (;;) {
-          await sleep(1000);
-          if (page.isClosed()) throw new BrowserError(`The window for ${host}'s human check was closed`, 'challenge');
-          if (!(await challenged())) break;
-          if (Date.now() > deadline) throw new BrowserError(`Nobody passed ${host}'s human check in time`, 'challenge');
-        }
-        console.log(`[browser] ${host}: check passed`);
-        await page.waitForLoadState('load', { timeout: 15_000 }).catch(() => {});
-        await settle(page, 4000);
-      }
-      return await fn({
-        page: { evaluate: (expression) => page.evaluate(expression), content: () => page.content(), url: async () => page.url() },
-        loadSheets: async () => [],
-      });
-    } finally {
-      opts.signal?.removeEventListener('abort', onAbort);
-      await context.close().catch(() => {});
-    }
-  };
-  const job = profileBusy.then(run, run);
-  profileBusy = job.catch(() => {});
-  return job;
+/** What the checked tab looks like now (JPEG), or null when that check is over. */
+export async function checkPicture(id: string): Promise<Uint8Array | null> {
+  const c = checks.get(id);
+  if (!c) return null;
+  try { return await c.page.screenshot({ type: 'jpeg', quality: 70, timeout: 5000 }); } catch { return null; }
 }
 
-/** Open `url` in a fresh headless page, run `fn` against it, and close it. */
+/** A tap or typing from the person, played in the checked tab. False when that check is over. */
+export async function checkInput(id: string, input: CheckInput): Promise<boolean> {
+  const c = checks.get(id);
+  if (!c) return false;
+  try {
+    if (input.type === 'tap') {
+      const x = Math.min(c.info.width, Math.max(0, Number(input.x))), y = Math.min(c.info.height, Math.max(0, Number(input.y)));
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+      await c.page.mouse.click(x, y);
+    } else if (input.type === 'text') {
+      await c.page.keyboard.type(String(input.text).slice(0, 200));
+    } else if (input.type === 'key' && ['Enter', 'Backspace', 'Tab'].includes(input.key)) {
+      await c.page.keyboard.press(input.key);
+    } else return false;
+    return true;
+  } catch { return false; }
+}
+
+/** The page is showing a check: offer it to the person and wait until it is gone. */
+async function waitForPerson(page: any, host: string): Promise<void> {
+  const id = randomUUID();
+  await page.setViewportSize(CHECK_VIEWPORT).catch(() => {});
+  checks.set(id, { info: { id, host, ...CHECK_VIEWPORT }, page });
+  console.log(`[browser] ${host} is asking for a human check: it is shown in the reader for a person to pass (waiting up to ${Math.round(HUMAN_WAIT_MS / 1000)} s)`);
+  try {
+    const deadline = Date.now() + HUMAN_WAIT_MS;
+    for (;;) {
+      await sleep(500);
+      if (page.isClosed()) throw new BrowserError(`The load was stopped during ${host}'s human check`, 'challenge');
+      if (!(await page.evaluate(CHALLENGE).catch(() => true))) break; // mid-navigation counts as "not through yet"
+      if (Date.now() > deadline) throw new BrowserError(`${host} asked for a human check that nobody passed in time`, 'challenge');
+    }
+    console.log(`[browser] ${host}: check passed`);
+  } finally {
+    checks.delete(id);
+    if (!page.isClosed()) await page.setViewportSize(VIEWPORT).catch(() => {});
+  }
+  await page.waitForLoadState('load', { timeout: 15_000 }).catch(() => {});
+  await settle(page, 4000);
+}
+
+/* ───────────────────────── frames ───────────────────────── */
+
+/** Marks the frame that covers at least half of what is visible, if there is one. */
+const MARK_MAIN_FRAME = `(() => {
+  const vw = innerWidth, vh = innerHeight;
+  let best = null, share = 0;
+  for (const f of document.querySelectorAll('iframe, frame')) {
+    f.removeAttribute('data-reader-main-frame');
+    const r = f.getBoundingClientRect();
+    const w = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0)), h = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+    const s = (w * h) / (vw * vh);
+    if (s >= 0.5 && s > share) { best = f; share = s; }
+  }
+  if (best) best.setAttribute('data-reader-main-frame', '1');
+  return !!best;
+})()`;
+/** A frame with less text than this of its own is looked through, into the frame that fills it. */
+const WRAPPER_CHARS = 200;
+
+async function mainFrameOf(page: any): Promise<any | null> {
+  let frame: any = page.mainFrame();
+  let found: any = null;
+  for (let depth = 0; depth < 3; depth++) {
+    if (!(await frame.evaluate(MARK_MAIN_FRAME).catch(() => false))) break;
+    const el = await frame.$('[data-reader-main-frame="1"]').catch(() => null);
+    const child = el ? await el.contentFrame().catch(() => null) : null;
+    if (!child || !/^https?:/i.test(child.url())) break;
+    await child.waitForLoadState('load', { timeout: 10_000 }).catch(() => {});
+    await settle(child, 4000);
+    found = frame = child;
+    const own = await child.evaluate('document.body ? document.body.innerText.length : 0').catch(() => 0);
+    if (own >= WRAPPER_CHARS) break;
+  }
+  return found;
+}
+
+/* ───────────────────────── one page ───────────────────────── */
+
+/** Open `url` in a new tab of the session, run `fn` against it, and close it. */
 export async function withPage<T>(opts: PageOptions, fn: (s: PageSession) => Promise<T>): Promise<T> {
-  if (opts.via === 'profile' || opts.via === 'human') return withProfilePage(opts, fn);
   await acquire(opts.signal);
-  let context: any;
-  // Closing the context ends the navigation and every pending call on the page.
-  const onAbort = () => { context?.close().catch(() => {}); };
+  let page: any;
+  const onAbort = () => { page?.close().catch(() => {}); }; // ends the navigation and every pending call on the tab
   opts.signal?.addEventListener('abort', onAbort, { once: true });
   try {
-    const browser = await getBrowser();
-    context = await browser.newContext({
-      userAgent: BROWSER_UA,
-      viewport: { width: 1280, height: 900 },
-      locale: 'en-US',
-      colorScheme: 'light',
-      serviceWorkers: 'block',
-    });
+    const { context } = await getSession();
     if (opts.signal?.aborted) throw new Cancelled();
-    const page = await context.newPage();
-    const sheets: CapturedSheet[] = [];
+    page = await context.newPage();
+    if (opts.signal?.aborted) throw new Cancelled();
+    const sheets: Promise<CapturedSheet | null>[] = [];
     let count = 0;
-    // A main document that redirected: kept so the page can be re-opened at its real address without a second fetch.
-    let moved: { url: string; status: number; contentType: string; body: Uint8Array } | null = null;
+    let frames = false;
 
-    await context.route('**/*', async (route: any) => {
+    await page.route('**/*', async (route: any) => {
       try {
         const req = route.request();
         const type: string = req.resourceType();
-        const url: string = req.url();
-        const method: string = req.method();
-        if (!/^https?:/i.test(url) || !ALLOWED.has(type)) return await route.abort();
-        const isMain = type === 'document' && req.frame() === page.mainFrame();
-        if (type === 'document' && !isMain) return await route.abort(); // embeds are not needed to read the article
-        if (isMain && moved && url === moved.url && method === 'GET') {
-          return await route.fulfill({ status: moved.status, headers: { 'content-type': moved.contentType }, body: Buffer.from(moved.body) });
-        }
+        if (!/^https?:/i.test(req.url()) || !ALLOWED.has(type)) return await route.abort();
+        // Embeds are not needed to read an article (frames are let in only for a page that is nothing but a frame).
+        if (type === 'document' && req.frame() !== page.mainFrame() && !frames) return await route.abort();
         if (++count > MAX_REQUESTS) return await route.abort();
-        if (method === 'OPTIONS') {
-          return await route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
-        }
-        if (method !== 'GET' && method !== 'POST') return await route.abort();
-        const h = req.headers();
-        const { res, url: finalUrl } = await safeFetch(url, {
-          method,
-          headers: {
-            'user-agent': BROWSER_UA,
-            accept: h['accept'],
-            'accept-language': 'en-US,en;q=0.9',
-            'content-type': method === 'POST' ? h['content-type'] : undefined,
-            referer: isMain ? undefined : opts.url,
-          },
-          body: method === 'POST' ? req.postDataBuffer() : undefined,
-          signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(isMain ? 15_000 : 8_000)]) : AbortSignal.timeout(isMain ? 15_000 : 8_000),
-        });
-        const body = await readCapped(res, isMain ? MAX_MAIN_BYTES : MAX_SUBRESOURCE_BYTES, isMain);
-        if (type === 'stylesheet' && res.ok && sheets.length < MAX_SHEETS) sheets.push({ url: finalUrl.href, text: new TextDecoder().decode(body) });
-        // A redirected main document has to land on its real address, or relative links resolve against the wrong one.
-        // (A redirect answered from here would be followed outside interception, so the page is re-opened instead.)
-        if (isMain && !moved && finalUrl.href.split('#')[0] !== url.split('#')[0]) {
-          moved = { url: finalUrl.href, status: res.status === 204 || res.status === 304 ? 200 : res.status, contentType: res.headers.get('content-type') ?? 'text/html', body };
-          return await route.fulfill({ status: 200, headers: { 'content-type': 'text/html' }, body: '<!doctype html><title></title>' });
-        }
-        await route.fulfill({
-          status: res.status === 204 || res.status === 304 ? 200 : res.status,
-          headers: {
-            'content-type': res.headers.get('content-type') ?? (type === 'stylesheet' ? 'text/css' : 'application/octet-stream'),
-            'access-control-allow-origin': '*',
-          },
-          body: Buffer.from(body),
-        });
+        await route.continue();
       } catch {
         await route.abort().catch(() => {});
       }
     });
+    page.on('response', (res: any) => {
+      if (res.request().resourceType() !== 'stylesheet' || !res.ok() || sheets.length >= MAX_SHEETS) return;
+      sheets.push(res.text().then((text: string) => (text.length <= MAX_SHEET_BYTES ? { url: res.url(), text } : null), () => null));
+    });
 
     const timeout = opts.timeoutMs ?? 20_000;
     // A slow stylesheet or script must not sink the whole page: on timeout we use what has loaded.
-    const open = (url: string) => page.goto(url, { waitUntil: 'load', timeout }).catch((e: any) => {
+    const open = () => page.goto(opts.url, { waitUntil: 'load', timeout }).catch((e: any) => {
       if (!/Timeout/i.test(String(e?.message))) throw new BrowserError(String(e?.message ?? e).split('\n')[0], 'failed');
     });
-    await open(opts.url);
-    if (moved) await open((moved as { url: string }).url);
-    await settle(page, 4000);
+    const arrive = async () => {
+      await open();
+      await settle(page, 4000);
+      if (await page.evaluate(CHALLENGE).catch(() => false)) await waitForPerson(page, new URL(opts.url).host);
+    };
+    await arrive();
+
+    const reader = (f: any): ReaderPage => ({ evaluate: (expression) => f.evaluate(expression), content: () => f.content(), url: async () => f.url() });
     return await fn({
-      page: {
-        evaluate: (expression) => page.evaluate(expression),
-        content: () => page.content(),
-        url: async () => page.url(),
+      page: reader(page),
+      loadSheets: async () => (await Promise.all(sheets)).filter((s): s is CapturedSheet => !!s),
+      mainFrame: async () => {
+        if (!(await page.evaluate(MARK_MAIN_FRAME).catch(() => false))) return null; // nothing to go back for
+        frames = true;
+        count = 0;
+        await arrive();
+        const f = await mainFrameOf(page);
+        return f ? reader(f) : null;
       },
-      loadSheets: async () => sheets,
     });
   } finally {
     opts.signal?.removeEventListener('abort', onAbort);
-    await context?.close().catch(() => {});
+    await page?.close().catch(() => {});
     release();
   }
 }
 
 /** Start Chromium ahead of the first request, and say clearly at startup whether it is there. */
 export function warmBrowser(): void {
-  getBrowser().then(
-    () => console.log('  headless browser: ready'),
-    (e: Error) => console.warn(`  headless browser: unavailable (${e.message}) Until it is, pages are fetched directly: no scripts, default colours and fonts.`),
+  getSession().then(
+    () => console.log(`  browser: ready (${windowed() ? 'with a window' : 'headless'}, profile kept in ${profileDir()})`),
+    (e: Error) => console.warn(`  browser: unavailable (${e.message}) Until it is, pages are fetched directly: no scripts, default colours and fonts.`),
   );
 }
 
 export async function closeBrowser(): Promise<void> {
-  const p = browserPromise;
-  browserPromise = null;
-  if (p) await p.then((b) => b.close()).catch(() => {});
+  const p = sessionPromise;
+  sessionPromise = null;
+  if (p) await p.then((s) => s.context.close().then(() => s.guard.close())).catch(() => {});
 }

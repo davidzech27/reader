@@ -39,6 +39,11 @@ export class ReaderError extends Error {
   }
 }
 
+/** The site put a bot check in front of the page, and nobody passed it. An archived copy can stand in. */
+export class Challenged extends ReaderError {
+  constructor(host: string) { super('fetch_failed', `${host} asked for a human check that nobody passed`); }
+}
+
 /** Thrown inside a load that was stopped because another route to the same page won (see pipeline.ts). */
 export class Cancelled extends Error {
   constructor() { super('cancelled'); }
