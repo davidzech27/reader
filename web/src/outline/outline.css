@@ -107,8 +107,10 @@
 .ol-row.l2 > span { padding-left: 16px; }
 .ol-row.l3 > span { padding-left: 32px; }
 .ol-row.l2, .ol-row.l3 { color: color-mix(in srgb, var(--rd-muted) 35%, var(--ol-faint)); }
-.ol-row.is-now, .ol-row.is-active, .ol:not(.is-scrubbing) .ol-row:hover { color: var(--rd-text); }
-.ol-row.is-now::before, .ol-row.is-active::before { background: var(--rd-text); }
+/* Dark is the voice and nothing else: the title under the finger or the mouse keeps its own grey and gets a fill. */
+.ol-row.is-now { color: var(--rd-text); }
+.ol:not(.is-scrubbing) .ol-row:hover:not(.is-now) { background: color-mix(in srgb, var(--rd-surface-2) 50%, transparent); }
+.ol-row.is-now::before { background: var(--rd-text); }
 .ol-row.is-now, .ol-row.is-active { background: var(--rd-surface-2); }
 .ol.is-scrubbing .ol-row.is-now:not(.is-active) { background: none; }
 .ol-row:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: -2px; }
@@ -144,7 +146,6 @@
   cursor: pointer;
   transition: color 0.2s ease, background-color 0.2s ease;
 }
-.ol-levels > button:hover { color: var(--rd-text); }
 .ol-levels > button { position: relative; z-index: 1; } /* above the pill */
 /* is-voice: the level being read — dark text. is-at: the level on the page — the raised pill. They part only in a
    peek: the pill goes with the finger and the voice's level keeps its dark text. */
@@ -163,7 +164,6 @@
 }
 .ol-levels.is-placed::before { transition: transform 0.22s cubic-bezier(0.3, 0.7, 0.3, 1), width 0.22s cubic-bezier(0.3, 0.7, 0.3, 1); }
 @media (prefers-reduced-motion: reduce) { .ol-levels.is-placed::before { transition: none; } }
-.ol-levels > button.is-active { color: var(--rd-text); }
 .ol-levels > button.is-busy { animation: ol-pulse 0.8s ease-in-out infinite alternate; color: var(--rd-text); }
 .ol-levels > button:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: -2px; }
 .ol-list { display: flex; flex-direction: column; gap: 2px; }
