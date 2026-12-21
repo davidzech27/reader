@@ -155,7 +155,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       b.classList.toggle('is-active', active?.kind === 'level' && active.i === i);
     });
     nav.classList.add('has-items');
-    const about = s.captions?.[active?.kind === 'level' && active.i < s.labels.length ? active.i : s.at] ?? [];
+    const about = s.captions?.[active?.kind === 'level' && !noPeek() && active.i < s.labels.length ? active.i : s.at] ?? [];
     if (cap.dataset.text !== about.join('|')) {
       cap.dataset.text = about.join('|');
       cap.replaceChildren(...about.map((t) => Object.assign(document.createElement('span'), { textContent: t })));
@@ -169,7 +169,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
    * on the page. It slides there, except the first time it has somewhere to be.
    */
   function placePill(): void {
-    const pressed = drag?.live && active?.kind === 'level' ? (bar.children[active.i] as HTMLElement | undefined) : undefined;
+    const pressed = drag?.live && !noPeek() && active?.kind === 'level' ? (bar.children[active.i] as HTMLElement | undefined) : undefined;
     const b = pressed ?? bar.querySelector<HTMLElement>('button.is-at');
     if (!b || !b.offsetWidth) return; // not laid out (the card has never been shown)
     bar.style.setProperty('--pill-x', `${b.offsetLeft}px`);
@@ -322,8 +322,9 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     if (!drag || drag.live) return;
     drag.live = true;
     pin();
+    nav.classList.toggle('no-peek', noPeek());
+    if (noPeek()) return; // the page keeps following the voice and the card looks as it did; the press only chooses
     nav.classList.add('is-scrubbing');
-    if (noPeek()) return; // the page keeps following the voice; the press only chooses
     page?.view.setInteractionMode('scrubbing'); // the page stops following the voice while it is being looked around
     nav.classList.toggle('is-thin', lab.get().shrink);
     const st = player.getState().status;
