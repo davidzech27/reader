@@ -72,6 +72,7 @@ function paint(): void {
   c.toggle('lab-select-mouse', current.select === 'mouse');
   c.toggle('lab-select-all', current.select === 'all');
   c.toggle('lab-look', current.peek === 'look');
+  c.toggle('lab-nolook', current.peek === 'off');
   c.toggle('lab-prog-ticks', current.progress === 'ticks');
   c.toggle('lab-drag', current.wordDrag);
   if (!current.trace) hud?.remove();

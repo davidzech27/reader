@@ -93,11 +93,16 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   window.addEventListener('resize', setLine);
   const ticks = document.createElement('div');
   ticks.className = 'ol-ticks';
-  // How far the voice has got: one more line among the ticks, dark, that travels down the column as the voice reads
-  // (Lab: or no extra line, and the ticks it has passed turn dark instead).
-  const mark = document.createElement('span');
-  mark.className = 'ol-mark';
-  ticks.appendChild(mark);
+  // Two more lines among the ticks, in the lit word's colour. One is the voice: it travels down the column as the
+  // voice reads, as long as the tick of the section it is in. The other is the page: it shows, fainter, only while
+  // the page is somewhere the voice is not (scrolled away, or looking around from the ticks), at the place the page
+  // is scrolled to. When the voice jumps to the page, the two swap: the page's line becomes the voice's and the old
+  // voice line fades out where it was. (Lab "dark ticks": neither; the ticks the voice has passed turn dark.)
+  let voiceLine = document.createElement('span');
+  voiceLine.className = 'ol-mark';
+  let pageLine = document.createElement('span');
+  pageLine.className = 'ol-mark is-page';
+  ticks.append(voiceLine, pageLine);
   const panel = document.createElement('div');
   panel.className = 'ol-panel';
   const label = document.createElement('div');
@@ -205,7 +210,9 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     for (const w of next.words) if (!firstWord.has(w.blockId)) firstWord.set(w.blockId, w.index);
     items = []; now = -1;
     if (active?.kind === 'row') active = null;
-    ticks.replaceChildren(mark); list.replaceChildren();
+    ticks.replaceChildren(voiceLine, pageLine); list.replaceChildren();
+    sectionEls = [];
+    watchPage();
     nav.classList.remove('is-error');
     label.textContent = '';
     if (drag?.live) next.view.setInteractionMode('scrubbing'); // a press is under way: this page is a peek too
@@ -254,15 +261,74 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     repin();
   }
 
-  /** Put the travelling line where the voice is: on a tick when its section starts, part-way to the next as it is read. */
+  /* ── the two lines ── */
+  const mid = (k: number) => items[k].tick.offsetTop + items[k].tick.offsetHeight / 2;
+  const tickWidth = (k: number) => (k >= 0 && items[k] ? parseFloat(getComputedStyle(items[k].tick, '::before').width) : 0) || parseFloat(getComputedStyle(items[0].tick).width) || 12;
+  /** A line `f` of the way from tick i to the next (i -1: before the first). It sits where a tick would: on whole pixels. */
+  function place(el: HTMLElement, i: number, f: number): number {
+    const from = i < 0 ? 6 : mid(i), to = i + 1 < items.length ? mid(i + 1) : ticks.clientHeight - 6;
+    const d = window.devicePixelRatio || 1;
+    const y = Math.round((from + (to - from) * Math.min(1, Math.max(0, f))) * d) / d;
+    el.style.transform = `translateY(calc(${y}px - var(--ol-line, 1.5px)))`;
+    el.style.width = `${tickWidth(i)}px`;
+    return y;
+  }
+  let voiceY = 0, pageY = 0, pageOn = false, fadeUntil = 0;
+
+  /** Put the voice's line where the voice is: on a tick when its section starts, part-way to the next as it is read. */
   function drawMark(i: number, wordIndex: number): void {
     if (!items.length || !page) return;
-    const mid = (k: number) => items[k].tick.offsetTop + items[k].tick.offsetHeight / 2;
-    const from = i < 0 ? 6 : mid(i), to = i + 1 < items.length ? mid(i + 1) : ticks.clientHeight - 6;
     const a = i < 0 ? 0 : items[i].word, b = i + 1 < items.length ? items[i + 1].word : page.words.length;
-    const f = b > a ? Math.min(1, Math.max(0, (wordIndex - a) / (b - a))) : 0;
-    const y = player.getState().status === 'ended' ? ticks.clientHeight - 6 : from + (to - from) * f;
-    mark.style.transform = `translateY(${(y - 0.75).toFixed(1)}px)`;
+    const ended = player.getState().status === 'ended';
+    const before = voiceY;
+    // The voice has jumped to where the page is: the page's line is the voice's from here on, and the old one fades.
+    const from = i < 0 ? 6 : mid(i), to = i + 1 < items.length ? mid(i + 1) : ticks.clientHeight - 6;
+    const next = ended ? ticks.clientHeight - 6 : from + (to - from) * (b > a ? Math.min(1, Math.max(0, (wordIndex - a) / (b - a))) : 0);
+    if (pageOn && Math.abs(next - pageY) <= 10 && Math.abs(next - before) > 12) {
+      [voiceLine, pageLine] = [pageLine, voiceLine];
+      voiceLine.classList.remove('is-page', 'is-on');
+      pageLine.classList.add('is-page'); pageLine.classList.remove('is-on');
+      pageOn = false; fadeUntil = performance.now() + 320;
+    }
+    voiceY = ended ? place(voiceLine, items.length - 1, 1) : place(voiceLine, i, b > a ? (wordIndex - a) / (b - a) : 0);
+    drawPage();
+  }
+
+  /** The page's line: where the page is scrolled to, while that is not where the voice is. */
+  let sectionEls: (HTMLElement | null)[] = [];
+  function drawPage(): void {
+    if (!items.length || !page) return;
+    const { scroller, article } = page.view;
+    const root = scroller.parentElement;
+    const away = !!drag?.live && !noPeek() || !!root?.classList.contains('is-away');
+    if (!away) {
+      // Back with the voice: the line slides home and goes (unless it is the old voice line fading out where it was).
+      if (pageOn) { pageOn = false; pageLine.classList.remove('is-on'); }
+      if (performance.now() > fadeUntil) { pageLine.style.transform = voiceLine.style.transform; pageLine.style.width = voiceLine.style.width; pageY = voiceY; }
+      return;
+    }
+    const ref = scroller.getBoundingClientRect().top + scroller.clientHeight * HEAD_AT + 2;
+    const top = (k: number) => (sectionEls[k] ??= article.querySelector<HTMLElement>(`[data-block="${CSS.escape(items[k].entry.blockId)}"]`))?.getBoundingClientRect().top ?? Infinity;
+    let i = -1;
+    while (i + 1 < items.length && top(i + 1) <= ref) i++;
+    const a = i < 0 ? article.getBoundingClientRect().top : top(i), b = i + 1 < items.length ? top(i + 1) : article.getBoundingClientRect().bottom;
+    if (!pageOn) { // it leaves from the voice's line
+      pageLine.style.transition = 'none'; pageLine.style.transform = voiceLine.style.transform; void pageLine.offsetWidth; pageLine.style.transition = '';
+      pageOn = true; pageLine.classList.add('is-on');
+    }
+    pageY = place(pageLine, i, b > a ? (ref - a) / (b - a) : 0);
+  }
+  let pageTick = 0, unwatch = () => {};
+  const pageSoon = () => { if (!pageTick) pageTick = requestAnimationFrame(() => { pageTick = 0; drawPage(); }); };
+  /** Follow the page showing: its scrolling, and its being (or no longer being) away from the voice. */
+  function watchPage(): void {
+    unwatch();
+    if (!page) return;
+    const { scroller } = page.view, root = scroller.parentElement;
+    scroller.addEventListener('scroll', pageSoon, { passive: true });
+    const mo = new MutationObserver(pageSoon);
+    if (root) mo.observe(root, { attributes: true, attributeFilter: ['class'] });
+    unwatch = () => { scroller.removeEventListener('scroll', pageSoon); mo.disconnect(); };
   }
 
   function markNow(wordIndex: number): void {
@@ -388,6 +454,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       else if (page && !noPeek()) page.view.scroller.scrollTop = d.startScroll;
     }
     if (d.resume) player.play();
+    pageSoon();
     drawLevels();
     return target;
   }
@@ -499,6 +566,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       document.removeEventListener('pointerdown', onOutside, true);
       document.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', setLine);
+      unwatch(); cancelAnimationFrame(pageTick);
       nav.remove();
     },
   };

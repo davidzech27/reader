@@ -43,19 +43,23 @@
   background: var(--rd-muted);
   transition: background-color 0.25s cubic-bezier(0.19, 1, 0.22, 1);
 }
-/* Reading progress: one more line among the ticks, dark, travelling down the column with the voice. The ticks
-   themselves say nothing about the voice then. Lab "ticks": no extra line; the ticks the voice has passed are dark. */
+/* Two more lines among the ticks, in the lit word's colour and as thick as a tick. The voice's travels down the
+   column with the voice, as long as the tick of the section it is in. The page's (is-page) shows, fainter, only
+   while the page is somewhere the voice is not. Lab "dark ticks": neither; the ticks the voice has passed are dark. */
 .ol-ticks { position: relative; }
 .ol-mark {
-  position: absolute; right: 8px; top: -0.75px; width: 24px; height: 3px; border-radius: 1.5px;
-  background: var(--rd-marker-edge); pointer-events: none; /* longer, heavier and in the lit word's colour: not to be taken for a tick */
-  transition: transform 0.4s linear;
+  position: absolute; right: 8px; top: 0; width: 12px; height: var(--ol-line, 1.5px);
+  background: var(--rd-marker-edge); pointer-events: none;
+  transition: transform 0.4s linear, width 0.25s ease, opacity 0.25s ease;
 }
+.ol-mark.is-page { opacity: 0; transition: transform 0.14s ease-out, width 0.2s ease, opacity 0.25s ease; }
+.ol-mark.is-page.is-on { opacity: 0.5; }
 .lab-prog-ticks .ol-mark { display: none; }
 .lab-prog-ticks .ol-ticks > i.is-done::before { background: var(--rd-text); height: 2.5px; margin-top: -1.25px; border-radius: 1.5px; }
 .ol-ticks > i.l2::before { width: 10px; background: var(--ol-faint); }
 .ol-ticks > i.l3::before { width: 8px; background: var(--ol-faint); }
-.ol-ticks > i.is-active::before { background: var(--rd-accent); }
+/* Lab "no look": the page does not move under a held finger, so the tick itself has to say where the finger is. */
+.lab-nolook .ol-ticks > i.is-active::before { background: var(--rd-accent); }
 .ol.is-loading .ol-ticks::after {
   content: ""; flex: none; width: 12px; height: var(--ol-line, 1.5px); margin: 6px 0;
   background: var(--rd-muted);
@@ -133,7 +137,7 @@
   .ol { padding-right: calc(var(--rd-safe-r) + 2px); }
   .ol-ticks { width: 17px; padding: 6px 4px; }
   .ol-chip { right: calc(var(--rd-safe-r) + 28px); }
-  .ol-mark { right: 4px; width: 15px; }
+  .ol-mark { right: 4px; }
   .ol-ticks > i { width: 9px; }
   .ol-ticks > i.l2::before { width: 7px; }
   .ol-ticks > i.l3::before { width: 5px; }
