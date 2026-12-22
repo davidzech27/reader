@@ -45,6 +45,7 @@ export interface OutlineDeps {
 const TAP_MS = 260;
 const TAP_SLOP = 6;
 const LEAVE_MS = 180;
+const PAGE_GROW = 2.5; // the page's line is this many times as long as a tick
 const HEAD_AT = 0.22; // where a section's first line lands, as a fraction of the viewport height
 const OFF_TICKS = 96; // this far left of the ticks, a release changes nothing
 const OFF_CARD = 28;  // this far left of the card, a release changes nothing
@@ -265,12 +266,12 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   const mid = (k: number) => items[k].tick.offsetTop + items[k].tick.offsetHeight / 2;
   const tickWidth = (k: number) => (k >= 0 && items[k] ? parseFloat(getComputedStyle(items[k].tick, '::before').width) : 0) || parseFloat(getComputedStyle(items[0].tick).width) || 12;
   /** A line `f` of the way from tick i to the next (i -1: before the first). It sits where a tick would: on whole pixels. */
-  function place(el: HTMLElement, i: number, f: number): number {
+  function place(el: HTMLElement, i: number, f: number, grow = 1): number {
     const from = i < 0 ? 6 : mid(i), to = i + 1 < items.length ? mid(i + 1) : ticks.clientHeight - 6;
     const d = window.devicePixelRatio || 1;
     const y = Math.round((from + (to - from) * Math.min(1, Math.max(0, f))) * d) / d;
     el.style.transform = `translateY(calc(${y}px - var(--ol-line, 1.5px)))`;
-    el.style.width = `${tickWidth(lab.get().lineLen === 'main' ? -1 : i)}px`;
+    el.style.width = `${tickWidth(lab.get().lineLen === 'main' ? -1 : i) * grow}px`;
     return y;
   }
   let voiceY = 0, pageY = 0, pageOn = false, fadeUntil = 0;
@@ -322,7 +323,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       pageLine.style.transition = 'none'; pageLine.style.transform = voiceLine.style.transform; void pageLine.offsetWidth; pageLine.style.transition = '';
       pageOn = true; pageLine.classList.remove('is-home'); pageLine.classList.add('is-on');
     }
-    pageY = place(pageLine, i, b > a ? (ref - a) / (b - a) : 0);
+    pageY = place(pageLine, i, b > a ? (ref - a) / (b - a) : 0, PAGE_GROW); // fainter, so longer: it reaches out to the left of the ticks
   }
   let pageTick = 0, unwatch = () => {}, lastHand = -1e9, scrolledOff = false;
   const byHand = () => { lastHand = performance.now(); };
