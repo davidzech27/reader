@@ -4,9 +4,9 @@
 .ol {
   --ol-faint: color-mix(in srgb, var(--rd-muted) 58%, var(--rd-bg));
   position: absolute; z-index: 7;
-  right: 0; top: 50%;
+  right: 0; top: 50%; top: round(50%, 1px); /* on a whole pixel, so the lines are not blurred */
   padding-right: calc(var(--rd-safe-r) + 8px); /* the strip between the screen edge and the lines counts as hovering */
-  transform: translateY(-50%);
+  transform: translateY(-50%); transform: translateY(round(-50%, 1px));
   max-height: calc(100% - var(--rd-safe-t) - var(--rd-safe-b) - 40px);
   display: none;
   font-family: var(--rd-font-ui);
@@ -26,20 +26,20 @@
   max-height: inherit;
   border-radius: 8px;
   background: transparent;
-  opacity: 0.8; transform: scale(0.99);
+  opacity: 0.8; /* no scaling here: a scaled layer redraws the lines at uneven thicknesses */
   cursor: pointer;
   transition: background-color 0.25s cubic-bezier(0.19, 1, 0.22, 1), opacity 0.25s cubic-bezier(0.19, 1, 0.22, 1), transform 0.25s cubic-bezier(0.19, 1, 0.22, 1);
 }
 .ol-ticks:hover { opacity: 1; transform: none; }
 .ol.is-open .ol-ticks { opacity: 0; } /* the card takes their place */
 .ol-ticks > i {
-  flex: 0 1 13.5px; min-height: 4px; width: 12px;
+  flex: none; height: var(--ol-slot, 14px); width: 12px; /* --ol-slot: a whole, even number of pixels (fewer when there are many sections) */
   position: relative;
   animation: ol-in 0.35s ease both;
 }
 .ol-ticks > i::before {
   content: ""; position: absolute; right: 0; top: 50%;
-  width: 100%; height: 1.5px; margin-top: -0.75px;
+  width: 100%; height: var(--ol-line, 1.5px); margin-top: calc(var(--ol-line, 1.5px) * -1); /* --ol-line: a whole number of screen pixels, so every line draws equally thick */
   background: var(--rd-muted);
   transition: background-color 0.25s cubic-bezier(0.19, 1, 0.22, 1);
 }
@@ -57,7 +57,7 @@
 .ol-ticks > i.l3::before { width: 8px; background: var(--ol-faint); }
 .ol-ticks > i.is-active::before { background: var(--rd-accent); }
 .ol.is-loading .ol-ticks::after {
-  content: ""; flex: none; width: 12px; height: 1.5px; margin: 6px 0;
+  content: ""; flex: none; width: 12px; height: var(--ol-line, 1.5px); margin: 6px 0;
   background: var(--rd-muted);
   animation: ol-pulse 1s ease-in-out infinite alternate;
 }
@@ -106,7 +106,7 @@
   animation: ol-in 0.35s ease both;
 }
 .ol-row::before {
-  content: ""; flex: none; width: 12px; height: 1.5px;
+  content: ""; flex: none; width: 12px; height: var(--ol-line, 1.5px);
   background: var(--ol-faint);
   transition: background-color 0.25s cubic-bezier(0.19, 1, 0.22, 1);
 }
@@ -134,7 +134,7 @@
   .ol-ticks { width: 17px; padding: 6px 4px; }
   .ol-chip { right: calc(var(--rd-safe-r) + 28px); }
   .ol-mark { right: 4px; width: 15px; }
-  .ol-ticks > i { width: 9px; flex-basis: 11px; }
+  .ol-ticks > i { width: 9px; }
   .ol-ticks > i.l2::before { width: 7px; }
   .ol-ticks > i.l3::before { width: 5px; }
 }

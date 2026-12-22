@@ -79,6 +79,18 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   nav.className = 'ol';
   nav.dataset.gesture = 'native';
   nav.setAttribute('aria-label', 'Outline');
+  // The lines are about 1.5px thick, rounded to a whole number of screen pixels: a fraction of a pixel is drawn as one
+  // pixel on some lines and two on others, which reads as lines of different weights.
+  // Their places are whole pixels too: each line has a slot of an even number of pixels, smaller when a long outline
+  // would not fit the height of the page.
+  const setLine = () => {
+    const d = window.devicePixelRatio || 1;
+    nav.style.setProperty('--ol-line', `${Math.max(1, Math.round(1.25 * d)) / d}px`);
+    const base = window.matchMedia('(max-width: 720px)').matches ? 12 : 14;
+    const room = root.clientHeight - 40 - 12, n = Math.max(1, ticks.querySelectorAll('i').length);
+    nav.style.setProperty('--ol-slot', `${Math.max(4, Math.min(base, Math.floor(room / n / 2) * 2))}px`);
+  };
+  window.addEventListener('resize', setLine);
   const ticks = document.createElement('div');
   ticks.className = 'ol-ticks';
   // How far the voice has got: one more line among the ticks, dark, that travels down the column as the voice reads
@@ -109,6 +121,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   chip.setAttribute('aria-hidden', 'true');
   nav.append(ticks, pop, chip);
   root.appendChild(nav);
+  setLine();
 
   interface Item { entry: OutlineEntry; word: number; tick: HTMLElement; row: HTMLButtonElement }
   let page: OutlinePage | null = null;
@@ -235,6 +248,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     items.push({ entry, word, tick, row });
     ticks.appendChild(tick);
     list.appendChild(row);
+    setLine();
     nav.classList.add('has-items');
     markNow(player.getState().wordIndex);
     repin();
@@ -484,6 +498,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       finish(false);
       document.removeEventListener('pointerdown', onOutside, true);
       document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', setLine);
       nav.remove();
     },
   };
