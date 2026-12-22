@@ -17,6 +17,8 @@ export interface LabSettings {
   doubleTap: boolean;
   /** Outline card: 'hold' = the voice follows on release; 'look' = only the page moves, a button moves the voice. */
   peek: 'hold' | 'look' | 'off';
+  /** The lines that travel on the ticks: as long as the tick of the section they are in, or always a main tick's length. */
+  lineLen: 'section' | 'main';
   /** The voice waits while the outline card is pressed. */
   peekPause: boolean;
   /** The voice waits while the speed is being changed. */
@@ -31,7 +33,7 @@ export interface LabSettings {
 
 export const LAB_DEFAULTS: LabSettings = {
   wordGrab: 18, dragVoice: 'keeps', edgeZone: 90, edgeSpeed: 900, doubleTap: false,
-  peek: 'hold', peekPause: false, speedPause: false, holdMs: 250, select: 'off', trace: false,
+  peek: 'hold', lineLen: 'section', peekPause: false, speedPause: false, holdMs: 250, select: 'off', trace: false,
 };
 
 const KEY = 'reader.lab';
@@ -99,6 +101,7 @@ const ROWS: Row[] = [
   { key: 'doubleTap', kind: 'toggle', label: 'Double-tap a word to read from it' },
   { group: 'Outline card' },
   { key: 'peek', kind: 'choice', label: 'Holding the ticks', hint: 'Hold to look: the page shows the section under your finger and the voice follows when you let go. Look freely: only the page moves, here and in the card; “Read from here” moves the voice. No look: the page stays put until you let go.', options: [['hold', 'hold to look'], ['look', 'look freely'], ['off', 'no look']] },
+  { key: 'lineLen', kind: 'choice', label: 'Length of the travelling line', hint: 'As long as the tick of the section it is in, or always as long as a main tick.', options: [['section', 'matches section'], ['main', 'always long']] },
   { key: 'peekPause', kind: 'toggle', label: 'Voice waits while the ticks are held' },
   { group: 'Holding' },
   { key: 'speedPause', kind: 'toggle', label: 'Voice waits while the speed changes' },

@@ -52,7 +52,10 @@
   background: var(--rd-marker-edge); pointer-events: none;
   transition: transform 0.4s linear, width 0.25s ease, opacity 0.25s ease;
 }
-.ol-mark.is-page { opacity: 0; transition: transform 0.14s ease-out, width 0.2s ease, opacity 0.25s ease; }
+.ol-mark { z-index: 2; } /* the voice's line lies over the ticks and over the page's line */
+.ol-mark.is-page { z-index: 1; opacity: 0; transition: transform 0.14s ease-out, width 0.2s ease, opacity 0.25s ease; }
+/* Back with the voice: it springs home onto the voice's line, and only then goes. */
+.ol-mark.is-page.is-home { transition: transform 0.34s cubic-bezier(0.19, 1, 0.22, 1), width 0.2s ease, opacity 0.18s ease 0.2s; }
 .ol-mark.is-page.is-on { opacity: 0.5; }
 .ol-ticks > i.l2::before { width: 10px; background: var(--ol-faint); }
 .ol-ticks > i.l3::before { width: 8px; background: var(--ol-faint); }

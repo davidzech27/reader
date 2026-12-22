@@ -270,7 +270,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     const d = window.devicePixelRatio || 1;
     const y = Math.round((from + (to - from) * Math.min(1, Math.max(0, f))) * d) / d;
     el.style.transform = `translateY(calc(${y}px - var(--ol-line, 1.5px)))`;
-    el.style.width = `${tickWidth(i)}px`;
+    el.style.width = `${tickWidth(lab.get().lineLen === 'main' ? -1 : i)}px`;
     return y;
   }
   let voiceY = 0, pageY = 0, pageOn = false, fadeUntil = 0;
@@ -287,7 +287,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     if (pageOn && Math.abs(next - pageY) <= 10 && Math.abs(next - before) > 12) {
       [voiceLine, pageLine] = [pageLine, voiceLine];
       voiceLine.classList.remove('is-page', 'is-on');
-      pageLine.classList.add('is-page'); pageLine.classList.remove('is-on');
+      pageLine.classList.add('is-page'); pageLine.classList.remove('is-on', 'is-home'); voiceLine.classList.remove('is-home');
       pageOn = false; fadeUntil = performance.now() + 320;
     }
     voiceY = ended ? place(voiceLine, items.length - 1, 1) : place(voiceLine, i, b > a ? (wordIndex - a) / (b - a) : 0);
@@ -300,10 +300,16 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     if (!items.length || !page) return;
     const { scroller, article } = page.view;
     const root = scroller.parentElement;
-    const away = !!drag?.live && !noPeek() || !!root?.classList.contains('is-away');
+    // Away from the voice: the ticks are held, or the reader's own scrolling has taken the lit word off the screen
+    // (known at once, without waiting for the page to settle and say so).
+    const sr = scroller.getBoundingClientRect(), lr = article.querySelector(':not(.rd-b).is-cur')?.getBoundingClientRect();
+    const off = !!lr && (lr.bottom < sr.top + 8 || lr.top > sr.bottom - 8);
+    if (!off) scrolledOff = false; else if (performance.now() - lastHand < 1200) scrolledOff = true;
+    const away = !!drag?.live && !noPeek() || scrolledOff || (off && !!root?.classList.contains('is-away'));
     if (!away) {
-      // Back with the voice: the line slides home and goes (unless it is the old voice line fading out where it was).
-      if (pageOn) { pageOn = false; pageLine.classList.remove('is-on'); }
+      // Back with the voice: the line springs home onto the voice's and goes once it is there (unless it is the old
+      // voice line fading out where it was).
+      if (pageOn) { pageOn = false; pageLine.classList.remove('is-on'); pageLine.classList.add('is-home'); }
       if (performance.now() > fadeUntil) { pageLine.style.transform = voiceLine.style.transform; pageLine.style.width = voiceLine.style.width; pageY = voiceY; }
       return;
     }
@@ -314,11 +320,12 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     const a = i < 0 ? article.getBoundingClientRect().top : top(i), b = i + 1 < items.length ? top(i + 1) : article.getBoundingClientRect().bottom;
     if (!pageOn) { // it leaves from the voice's line
       pageLine.style.transition = 'none'; pageLine.style.transform = voiceLine.style.transform; void pageLine.offsetWidth; pageLine.style.transition = '';
-      pageOn = true; pageLine.classList.add('is-on');
+      pageOn = true; pageLine.classList.remove('is-home'); pageLine.classList.add('is-on');
     }
     pageY = place(pageLine, i, b > a ? (ref - a) / (b - a) : 0);
   }
-  let pageTick = 0, unwatch = () => {};
+  let pageTick = 0, unwatch = () => {}, lastHand = -1e9, scrolledOff = false;
+  const byHand = () => { lastHand = performance.now(); };
   const pageSoon = () => { if (!pageTick) pageTick = requestAnimationFrame(() => { pageTick = 0; drawPage(); }); };
   /** Follow the page showing: its scrolling, and its being (or no longer being) away from the voice. */
   function watchPage(): void {
@@ -326,9 +333,11 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
     if (!page) return;
     const { scroller } = page.view, root = scroller.parentElement;
     scroller.addEventListener('scroll', pageSoon, { passive: true });
+    const hand = ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const;
+    for (const t of hand) scroller.addEventListener(t, byHand, { passive: true });
     const mo = new MutationObserver(pageSoon);
     if (root) mo.observe(root, { attributes: true, attributeFilter: ['class'] });
-    unwatch = () => { scroller.removeEventListener('scroll', pageSoon); mo.disconnect(); };
+    unwatch = () => { scroller.removeEventListener('scroll', pageSoon); for (const t of hand) scroller.removeEventListener(t, byHand); mo.disconnect(); };
   }
 
   function markNow(wordIndex: number): void {
@@ -552,6 +561,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   document.addEventListener('pointerdown', onOutside, true);
 
   const unsubscribe = player.subscribe((s) => markNow(s.wordIndex));
+  const offLab = lab.subscribe(() => markNow(player.getState().wordIndex));
   drawLevels();
 
   return {
@@ -567,6 +577,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
       document.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', setLine);
       unwatch(); cancelAnimationFrame(pageTick);
+      offLab();
       nav.remove();
     },
   };
