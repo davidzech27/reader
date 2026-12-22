@@ -5,8 +5,6 @@
 import './lab.css';
 
 export interface LabSettings {
-  /** Hold on the lit word and drag it to another word. */
-  wordDrag: boolean;
   /** How far (px) around the lit word a hold still picks it up. */
   wordGrab: number;
   /** While the word is being dragged, the voice keeps reading or waits. */
@@ -19,27 +17,21 @@ export interface LabSettings {
   doubleTap: boolean;
   /** Outline card: 'hold' = the voice follows on release; 'look' = only the page moves, a button moves the voice. */
   peek: 'hold' | 'look' | 'off';
-  /** Progress beside the page: a dark line that travels down the outline's ticks, or the ticks passed turn dark. */
-  progress: 'line' | 'ticks';
   /** The voice waits while the outline card is pressed. */
   peekPause: boolean;
-  /** Narrow screens: the card thins to its marks while pressed. */
-  shrink: boolean;
   /** The voice waits while the speed is being changed. */
   speedPause: boolean;
   /** Stillness (ms) before a touch becomes a hold. */
   holdMs: number;
   /** Selecting text: nowhere, with a mouse only, or everywhere (a hold then selects and no longer changes speed). */
   select: 'off' | 'mouse' | 'all';
-  /** Write every shorter length as soon as an article opens, instead of each one when it is first asked for. */
-  preload: boolean;
   /** Show what the gesture layer made of each touch (for finding out why something does not respond on a device). */
   trace: boolean;
 }
 
 export const LAB_DEFAULTS: LabSettings = {
-  wordDrag: true, wordGrab: 18, dragVoice: 'keeps', edgeZone: 90, edgeSpeed: 900, doubleTap: false,
-  peek: 'hold', progress: 'line', peekPause: false, shrink: true, speedPause: false, holdMs: 250, select: 'off', trace: false, preload: true,
+  wordGrab: 18, dragVoice: 'keeps', edgeZone: 90, edgeSpeed: 900, doubleTap: false,
+  peek: 'hold', peekPause: false, speedPause: false, holdMs: 250, select: 'off', trace: false,
 };
 
 const KEY = 'reader.lab';
@@ -73,8 +65,7 @@ function paint(): void {
   c.toggle('lab-select-all', current.select === 'all');
   c.toggle('lab-look', current.peek === 'look');
   c.toggle('lab-nolook', current.peek === 'off');
-  c.toggle('lab-prog-ticks', current.progress === 'ticks');
-  c.toggle('lab-drag', current.wordDrag);
+  c.add('lab-drag');
   if (!current.trace) hud?.remove();
 }
 paint();
@@ -101,7 +92,6 @@ type Row =
 
 const ROWS: Row[] = [
   { group: 'Moving the voice to a word' },
-  { key: 'wordDrag', kind: 'toggle', label: 'Drag the lit word', hint: 'Hold on the highlighted word, then drag it to any word.' },
   { key: 'dragVoice', kind: 'choice', label: 'While dragging, the voice', options: [['keeps', 'keeps reading'], ['pauses', 'waits']] },
   { key: 'wordGrab', kind: 'range', label: 'Reach around the lit word', min: 4, max: 48, step: 2, unit: 'px' },
   { key: 'edgeZone', kind: 'range', label: 'Edge band that scrolls', min: 40, max: 220, step: 10, unit: 'px' },
@@ -110,8 +100,6 @@ const ROWS: Row[] = [
   { group: 'Outline card' },
   { key: 'peek', kind: 'choice', label: 'Holding the ticks', hint: 'Hold to look: the page shows the section under your finger and the voice follows when you let go. Look freely: only the page moves, here and in the card; “Read from here” moves the voice. No look: the page stays put until you let go.', options: [['hold', 'hold to look'], ['look', 'look freely'], ['off', 'no look']] },
   { key: 'peekPause', kind: 'toggle', label: 'Voice waits while the ticks are held' },
-  { key: 'progress', kind: 'choice', label: 'Progress on the ticks', hint: 'A dark line that travels down the ticks with the voice, or the ticks it has passed turn dark.', options: [['line', 'moving line'], ['ticks', 'dark ticks']] },
-  { key: 'preload', kind: 'toggle', label: 'Write every length on opening', hint: 'All the shorter versions and their outlines are ready before you ask. Costs a few Claude calls per new article.' },
   { group: 'Holding' },
   { key: 'speedPause', kind: 'toggle', label: 'Voice waits while the speed changes' },
   { key: 'holdMs', kind: 'range', label: 'Stillness before a hold', min: 120, max: 600, step: 10, unit: 'ms' },

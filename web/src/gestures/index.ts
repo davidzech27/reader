@@ -121,7 +121,6 @@ export function attachGesturesWith(deps: GestureDeps, options: GestureOptions = 
   /** Did this touch land on the lit word (or within reach of it)? */
   function onLitWord(x: number, y: number): boolean {
     const s = lab.get();
-    if (!s.wordDrag) return false;
     const d = litDistance(x, y);
     trace(d == null ? `down ${Math.round(x)},${Math.round(y)} · no lit word on this page` : `down ${Math.round(x)},${Math.round(y)} · ${Math.round(d)}px from the lit word (reach ${s.wordGrab}) → ${d <= s.wordGrab ? 'ON it' : 'off it'}`);
     return d != null && d <= s.wordGrab;

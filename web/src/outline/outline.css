@@ -45,7 +45,7 @@
 }
 /* Two more lines among the ticks, in the lit word's colour and as thick as a tick. The voice's travels down the
    column with the voice, as long as the tick of the section it is in. The page's (is-page) shows, fainter, only
-   while the page is somewhere the voice is not. Lab "dark ticks": neither; the ticks the voice has passed are dark. */
+   while the page is somewhere the voice is not. */
 .ol-ticks { position: relative; }
 .ol-mark {
   position: absolute; right: 8px; top: 0; width: 12px; height: var(--ol-line, 1.5px);
@@ -54,8 +54,6 @@
 }
 .ol-mark.is-page { opacity: 0; transition: transform 0.14s ease-out, width 0.2s ease, opacity 0.25s ease; }
 .ol-mark.is-page.is-on { opacity: 0.5; }
-.lab-prog-ticks .ol-mark { display: none; }
-.lab-prog-ticks .ol-ticks > i.is-done::before { background: var(--rd-text); height: 2.5px; margin-top: -1.25px; border-radius: 1.5px; }
 .ol-ticks > i.l2::before { width: 10px; background: var(--ol-faint); }
 .ol-ticks > i.l3::before { width: 8px; background: var(--ol-faint); }
 /* Lab "no look": the page does not move under a held finger, so the tick itself has to say where the finger is. */

@@ -97,7 +97,7 @@ export function createOutline({ root, player, levels }: OutlineDeps): { setPage(
   // voice reads, as long as the tick of the section it is in. The other is the page: it shows, fainter, only while
   // the page is somewhere the voice is not (scrolled away, or looking around from the ticks), at the place the page
   // is scrolled to. When the voice jumps to the page, the two swap: the page's line becomes the voice's and the old
-  // voice line fades out where it was. (Lab "dark ticks": neither; the ticks the voice has passed turn dark.)
+  // voice line fades out where it was.
   let voiceLine = document.createElement('span');
   voiceLine.className = 'ol-mark';
   let pageLine = document.createElement('span');
